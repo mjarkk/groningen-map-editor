@@ -60,6 +60,26 @@ async fn everybody_sees_everybody_for_45_seconds() {
 }
 
 #[tokio::test]
+async fn totals_are_passed_on() {
+    let bench = Bench::new();
+    let kim = bench.person("kim", Role::Member).await;
+    let totals = json!([{"looks": 12, "edits": 3}, {"looks": 0, "edits": 0}]);
+    let wish = json!({"agents": [agent("painter"), agent("mason")], "totals": totals});
+    bench.post(&kim, "/presence", wish).await.good::<Presence>();
+    let seen: Value = bench.get(OWNER, "/presence").await.good();
+    assert_eq!(seen["people"][0]["totals"], totals);
+    // Editors up to 0.1.1 refuse an agent with a field they do not know.
+    assert_eq!(seen["people"][0]["agents"][0], agent("painter"));
+
+    let wish = json!({"agents": [agent("painter")], "totals": totals});
+    bench.post(&kim, "/presence", wish).await.refused(400, "bad_request");
+    // From such an editor.
+    tell(&bench, &kim, vec![agent("painter")]).await;
+    let seen: Value = bench.get(OWNER, "/presence").await.good();
+    assert_eq!(seen["people"][0].get("totals"), None);
+}
+
+#[tokio::test]
 async fn who_is_removed_is_gone_at_once() {
     let bench = Bench::new();
     let kim = bench.person("Kim", Role::Member).await;

@@ -48,8 +48,12 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 | `POST /downloads` `{"blobs": [sha256]}` | `{"expires", "blobs": [{"sha256", "size", "url"}]}`; at most 200. Any role. 404 `not_found` with `"missing"` |
 | `POST /uploads` `{"blobs": [{"sha256", "size"}]}` | `{"expires", "present": [sha256], "blobs": [{"sha256", "url", "headers": {..}}]}`; at most 200, each at most 64 MiB. For who has a claim, or an admin. Send with `PUT` and exactly these headers |
 | `POST /publish` `{"tiles": [{"tile", "base", "manifest": sha256, "blobs": [sha256]}], "note", "keep"?}` | `{"tiles": [Tile]}`. `blobs` is all that the manifest needs. 409 `not_yours`, `outdated` (with `"tiles": [Tile]`) or `missing_blobs` (with `"missing"`). `keep: true` keeps the claims |
-| `POST /presence` `{"agents": [{"name", "at": [x, y, z], "eye"?, "fov"?, "above"?, "doing", "idle"}]}` | `{"changed", "now", "until": {"<name>": time}, "people": [{"name", "agents"}]}`: tells where your agents are and gives everybody's. Any role |
+| `POST /presence` `{"agents": [{"name", "at": [x, y, z], "eye"?, "fov"?, "above"?, "doing", "idle"}], "totals"?: [{"looks", "edits"}]}` | `{"changed", "feedback", "now", "until": {"<name>": time}, "people": [{"name", "agents", "totals"?}]}`: tells where your agents are and gives everybody's. Any role |
 | `GET /presence` | the same, without telling anything |
+| `GET /feedback` | `{"now", "feedback": [Feedback]}`; all of it, also what was resolved, oldest first. Any role |
+| `POST /feedback` `{"at": [x, y, z], "text"}` | `Feedback`. Any role, and no claim is needed. At most 1000 characters, and 1000 unresolved pieces of one person |
+| `POST /feedback/<id>/resolve` `{"resolved", "note"?}` | `Feedback`; who left it, a member or an admin. `false` opens it again. What is so already stays as it was |
+| `POST /feedback/<id>/delete` `{}` | `{}`; who left it, or an admin |
 | `POST /restore` `{"tile", "version"}` | `{"tile": Tile}`; admin; refused while another has the claim |
 | `GET /people` | `{"people": [{"name", "role", "since", "last_seen"?}]}`; admin |
 | `POST /people` `{"name", "role"}` | `{"name", "role", "token"}`; admin |
@@ -59,12 +63,18 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 
 `Tile`: `{"id", "version", "manifest": {"sha256", "size"} | null, "by"?, "at"?, "note"?, "claim": Claim | null}`.
 `Claim`: `{"tile", "by", "since", "until", "note"?}`.
+`Feedback`: `{"id", "at": [x, y, z], "text", "by", "made", "resolved"?: {"by", "at", "note"?}}`.
+
+**Feedback** is what somebody thinks is wrong or missing at a place. It is kept in the database of the server and is no part of a tile, so that it can be left on the
+work of others. `feedback` of `/presence` differs after every change of it, as `changed` does for the tiles; a server from before has no such number. The numbers of
+deleted feedback are not used again. An editor shows it only within 150 m, or from above in a picture of at most 600 m high.
 
 **Presence**: an editor tells where its agents look and what they do, every 3 seconds while they work and every 20 seconds otherwise. That takes the place of what it
 told before, and is forgotten 45 seconds after the last word (`PRESENT`), or at once with an empty list. It is kept in memory only, never on disk. Only the place of the viewpoint
 and the direction go over the network, never a picture: every editor draws what the agents of others see from its own copy of the map. `changed` is a number that
 differs after every change of a claim or a version, so that nobody has to ask for all tiles to stay up to date. A claim that only lasts longer is no such change:
-`until` has the time at which the claims of everybody end. At most 64 agents of a person, names up to 40
+`until` has the time at which the claims of everybody end. `totals` says how often each agent looked and edited since its editor was started, in the order of
+`agents`; editors up to 0.1.1 leave it out, and refuse an answer with a new field in `agents`. At most 64 agents of a person, names up to 40
 characters and `doing` up to 200, without control characters; numbers must be finite. More is refused with 400.
 
 The size and the SHA-256 of an upload are part of its signature, so R2 refuses anything else. Before a version becomes current, the server looks in R2 whether every new

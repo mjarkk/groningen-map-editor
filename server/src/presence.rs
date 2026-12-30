@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::State;
 use rusqlite::Transaction;
 use shared::api::{
-    AgentAt, CLAIM_LASTS, LONGEST_DOING, LONGEST_NAME, MOST_AGENTS, PRESENT, PersonAt, Presence,
+    CLAIM_LASTS, LONGEST_DOING, LONGEST_NAME, MOST_AGENTS, PRESENT, PersonAt, Presence,
     Present, Role,
 };
 
@@ -17,12 +17,12 @@ use crate::db;
 
 /// By person: when they last said something, and what.
 #[derive(Default)]
-pub struct Everybody(Mutex<BTreeMap<String, (u64, Vec<AgentAt>)>>);
+pub struct Everybody(Mutex<BTreeMap<String, (u64, Present)>>);
 
 impl Everybody {
-    fn tell(&self, person: &str, agents: Vec<AgentAt>, now: u64) {
+    fn tell(&self, person: &str, here: Present, now: u64) {
         let mut people = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        people.insert(person.to_owned(), (now, agents));
+        people.insert(person.to_owned(), (now, here));
     }
 
     pub fn forget(&self, person: &str) {
@@ -33,19 +33,23 @@ impl Everybody {
     fn list(&self, now: u64) -> Vec<PersonAt> {
         let mut people = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         people.retain(|_, (said, _)| now <= *said + PRESENT);
-        let person = |(name, (_, agents)): (&String, &(u64, Vec<AgentAt>))| PersonAt {
+        let person = |(name, (_, here)): (&String, &(u64, Present))| PersonAt {
             name: name.clone(),
-            agents: agents.clone(),
+            agents: here.agents.clone(),
+            totals: here.totals.clone(),
         };
         people.iter().map(person).collect()
     }
 }
 
-fn check(agents: &[AgentAt]) -> Result<(), Fault> {
+fn check(Present { agents, totals }: &Present) -> Result<(), Fault> {
     if agents.len() > MOST_AGENTS {
         return Err(Fault::bad_request(format!(
             "At most {MOST_AGENTS} agents of one person are shown."
         )));
+    }
+    if !totals.is_empty() && totals.len() != agents.len() {
+        return Err(Fault::bad_request("`totals` needs one entry for each agent, or none at all."));
     }
     for agent in agents {
         for (text, most) in [(&agent.name, LONGEST_NAME), (&agent.doing, LONGEST_DOING)] {
@@ -70,6 +74,7 @@ fn answer(app: &App, tx: &Transaction, now: u64) -> Result<Json<Presence>, Fault
     let until = app.ends.now(tx, now)?;
     Ok(Json(Presence {
         changed: db::changed(tx)?,
+        feedback: db::feedback_changed(tx)?,
         now,
         until,
         people: app.present.list(now),
@@ -87,21 +92,21 @@ pub async fn look(State(app): State<App>, token: Token) -> Answer<Presence> {
 pub async fn tell(
     State(app): State<App>,
     token: Token,
-    Content(Present { agents }): Content<Present>,
+    Content(here): Content<Present>,
 ) -> Answer<Presence> {
     let share = app.clone();
     app.change_as(token, Role::Viewer, move |tx, caller, now| {
-        check(&agents)?;
+        check(&here)?;
         share.ends.now(tx, now)?;
         // An agent that did nothing for an hour keeps nothing, and neither does who may not publish any more.
-        if let Some(idle) = agents.iter().map(|a| u64::from(a.idle)).min()
+        if let Some(idle) = here.agents.iter().map(|a| u64::from(a.idle)).min()
             && idle < CLAIM_LASTS
             && caller.role >= Role::Member
         {
             share.ends.at_work(tx, &caller.name, idle, now)?;
         }
         // While the database is locked, so that somebody who is just being removed does not come back.
-        share.present.tell(&caller.name, agents, now);
+        share.present.tell(&caller.name, here, now);
         answer(&share, tx, now)
     })
     .await

@@ -319,6 +319,61 @@ pub const MOST_AGENTS: usize = 64;
 pub const LONGEST_NAME: usize = 40;
 pub const LONGEST_DOING: usize = 200;
 
+/// Characters of one piece of feedback, and of what is said when it is resolved.
+pub const LONGEST_FEEDBACK: usize = 1000;
+/// Unresolved pieces of one person.
+pub const MOST_OPEN_FEEDBACK: usize = 1000;
+
+/// What somebody thinks of a place in the map. It belongs to no tile: anybody leaves it anywhere, without a claim.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Feedback {
+    /// Never used again, also after this one is deleted.
+    pub id: u64,
+    /// In coordinates of the map.
+    pub at: [f32; 3],
+    pub text: String,
+    pub by: String,
+    pub made: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<Resolved>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Resolved {
+    pub by: String,
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AllFeedback {
+    /// The clock of the server.
+    pub now: u64,
+    /// Oldest first.
+    pub feedback: Vec<Feedback>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewFeedback {
+    pub at: [f32; 3],
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveFeedback {
+    /// False opens it again.
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteFeedback {}
+
 /// Where an agent is at work: its last picture, or the place of its last edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,23 +397,41 @@ pub struct AgentAt {
     pub idle: u32,
 }
 
+/// What an agent did since its editor was started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Totals {
+    /// Pictures of the map it got.
+    pub looks: u32,
+    pub edits: u32,
+}
+
 /// All agents of one person that are at work now; this takes the place of what was sent before.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Present {
     pub agents: Vec<AgentAt>,
+    /// Of each of `agents`, in the same order; empty from an editor up to 0.1.1. Not in [`AgentAt`]: those editors refuse an answer in
+    /// which that has a field they do not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub totals: Vec<Totals>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersonAt {
     pub name: String,
     pub agents: Vec<AgentAt>,
+    /// As in [`Present`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub totals: Vec<Totals>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Presence {
     /// Another number than before means that a claim or a version changed: time to ask for `/tiles` again.
     pub changed: u64,
+    /// Another number than before means that `/feedback` changed. 0 from a server that has none.
+    #[serde(default)]
+    pub feedback: u64,
     /// The clock of the server.
     pub now: u64,
     /// When the claims of everybody who has any will end. This moves on while their agents work, without a change of `changed`.

@@ -88,9 +88,17 @@ export interface AgentAt {
   idle: number
 }
 
+/** What an agent did since its editor was started. */
+export interface Totals {
+  looks: number
+  edits: number
+}
+
 export interface PersonAt {
   name: string
   agents: AgentAt[]
+  /** Of each of `agents`, in the same order. Editors up to 0.1.1 do not tell it. */
+  totals?: Totals[]
 }
 
 export interface Presence {

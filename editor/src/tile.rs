@@ -21,6 +21,7 @@ use crate::files::{LevelFile, LevelFiles};
 use crate::labels::{self, Label};
 use crate::level::{files_in, relative, stem};
 use crate::model::{Draft, Material, Object, Part, Shape, Vertex, World};
+use crate::parking::{FILE as PARKING, LIST as SPOTS};
 use crate::store::Scratch;
 
 const FORMAT: &str = "groningen-tile-1";
@@ -30,8 +31,6 @@ const LARGEST_PACK: u64 = 1 << 30;
 const LARGEST_MANIFEST: u64 = 256 << 20;
 const LARGEST_PICTURE: u64 = 128 << 20;
 const LEVEL: i32 = 9;
-const PARKING: &str = "city.sites.json";
-const SPOTS: &str = "parkingSpots";
 /// What a tile may bring along.
 const PICTURES: [&str; 4] = ["dds", "png", "jpg", "jpeg"];
 

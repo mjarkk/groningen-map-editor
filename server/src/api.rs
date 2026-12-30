@@ -14,7 +14,7 @@ use shared::api::{Claim, Code, Failure, Sha, TileState};
 use tower_http::compression::CompressionLayer;
 
 use crate::app::{App, Token};
-use crate::{blobs, page, people, presence, sign, tiles};
+use crate::{blobs, feedback, page, people, presence, sign, tiles};
 
 /// Enough for every request but a publication, which names all files of its tiles.
 const LARGEST_BODY: usize = 64 << 10;
@@ -44,6 +44,9 @@ pub fn router(app: App) -> Router {
                 .layer(DefaultBodyLimit::max(LARGEST_PRESENCE)),
         )
         .route("/restore", post(tiles::restore))
+        .route("/feedback", get(feedback::list).post(feedback::add))
+        .route("/feedback/{id}/resolve", post(feedback::resolve))
+        .route("/feedback/{id}/delete", post(feedback::delete))
         .route("/people", get(people::list).post(people::add))
         .route("/people/{name}/token", post(people::renew_token))
         .route("/people/{name}", put(people::set_role))

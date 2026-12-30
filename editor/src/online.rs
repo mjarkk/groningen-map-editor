@@ -12,11 +12,12 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use parking_lot::Mutex;
 use shared::api::{
-    AgentAt, Area, Claim, LONGEST_DOING, LONGEST_NAME, MOST_AGENTS, PRESENT, PersonAt, Present, TileState,
+    AgentAt, Area, Claim, LONGEST_DOING, LONGEST_NAME, MOST_AGENTS, PRESENT, PersonAt, Present, TileState, Totals,
 };
 use shared::grid::{Place, Tile};
 
 use crate::checkout::{self, Checkout, Download, Hands, Outcome};
+use crate::feedback::Notes;
 use crate::library::Library;
 use crate::model::{World, now};
 use crate::remote::{Access, Server};
@@ -78,7 +79,9 @@ struct Heard {
 pub struct Online {
     pub(crate) checkout: Mutex<Option<Checkout>>,
     /// Apart, so that it can be asked during a long transfer.
-    server: Mutex<Option<Arc<Server>>>,
+    pub(crate) server: Mutex<Option<Arc<Server>>>,
+    /// See `feedback.rs`.
+    pub(crate) notes: Mutex<Notes>,
     overview: Mutex<Arc<Overview>>,
     download: Mutex<Option<Download>>,
     /// One that nobody asked for. It can go on beside the other.
@@ -152,8 +155,13 @@ fn told(a: &Agent) -> Option<AgentAt> {
     })
 }
 
+fn totals(a: &Agent) -> Totals {
+    let count = |n: usize| n.try_into().unwrap_or(u32::MAX);
+    Totals { looks: count(a.looks), edits: count(a.edits) }
+}
+
 /// As an agent of this window, without a picture.
-fn shown(person: &str, a: &AgentAt, heard: Instant) -> Agent {
+fn shown(person: &str, a: &AgentAt, did: Totals, heard: Instant) -> Agent {
     let camera = a.eye.map(|eye| Camera {
         eye: eye.into(),
         at: a.at.into(),
@@ -170,8 +178,10 @@ fn shown(person: &str, a: &AgentAt, heard: Instant) -> Agent {
         pixels: Arc::default(),
         number: number.finish() >> 1,
     });
+    let owner = short(person, LONGEST_NAME);
     Agent {
-        name: format!("{}/{}", short(person, LONGEST_NAME), short(&a.name, LONGEST_NAME)),
+        name: format!("{owner}/{}", short(&a.name, LONGEST_NAME)),
+        owner: Some(owner),
         color: color_of(person),
         seen: seen.map(Arc::new),
         sights: Default::default(),
@@ -179,8 +189,8 @@ fn shown(person: &str, a: &AgentAt, heard: Instant) -> Agent {
         doing: short(&a.doing, LONGEST_DOING),
         purpose: Some(short(&a.doing, LONGEST_DOING)),
         last: heard.checked_sub(Duration::from_secs(a.idle.into())).unwrap_or(heard),
-        edits: 0,
-        looks: 0,
+        edits: did.edits as usize,
+        looks: did.looks as usize,
     }
 }
 
@@ -207,10 +217,11 @@ impl Online {
         *self.heard.lock() = None;
         *self.checkout.lock() = None;
         *self.overview.lock() = Arc::default();
+        self.forget_feedback();
         self.tell();
     }
 
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         self.news.fetch_add(1, Ordering::SeqCst);
         self.wake();
     }
@@ -253,7 +264,11 @@ impl Online {
         };
         let me = &self.overview.lock().me;
         let others = h.people.iter().filter(|p| p.name != *me);
-        others.flat_map(|p| p.agents.iter().map(|a| shown(&p.name, a, h.at))).collect()
+        let agents = |p: &PersonAt| -> Vec<Agent> {
+            let did = p.totals.iter().copied().chain(std::iter::repeat(Totals::default()));
+            p.agents.iter().zip(did).map(|(a, did)| shown(&p.name, a, did, h.at)).collect()
+        };
+        others.flat_map(agents).collect()
     }
 
     /// Names of the others whose program is open.
@@ -347,15 +362,17 @@ impl Online {
 impl Session {
     /// One word to the server and back. Gives the number of the state of the tiles that is known here now.
     fn meet(&self, server: &Server, known: Option<u64>) -> Result<Option<u64>> {
-        let mut agents: Vec<AgentAt> = self.agents().iter().filter_map(told).collect();
-        agents.sort_by_key(|a| a.idle);
+        let mut agents: Vec<_> = self.agents().iter().filter_map(|a| Some((told(a)?, totals(a)))).collect();
+        agents.sort_by_key(|(a, _)| a.idle);
         agents.truncate(MOST_AGENTS);
-        let answer = server.meet(&Present { agents })?;
+        let (agents, totals) = agents.into_iter().unzip();
+        let answer = server.meet(&Present { agents, totals })?;
         let here = |t: u64| now() + t.saturating_sub(answer.now);
         let until: BTreeMap<String, u64> = answer.until.into_iter().map(|(p, t)| (p, here(t))).collect();
         let mine = until.get(&self.online.overview().me).copied();
         *self.online.heard.lock() = Some(Heard { at: Instant::now(), people: answer.people, until });
         self.end_claims(mine)?;
+        self.follow_feedback(answer.feedback)?;
         if known == Some(answer.changed) {
             self.online.trouble(None);
             return Ok(known);
@@ -496,6 +513,7 @@ mod tests {
         });
         Agent {
             name: "painter".into(),
+            owner: None,
             color: [0.0; 3],
             seen: seen.map(Arc::new),
             sights: Default::default(),
@@ -504,7 +522,7 @@ mod tests {
             purpose: Some("a new\nroof".into()),
             last: Instant::now(),
             edits: 1,
-            looks: 1,
+            looks: 2,
         }
     }
 
@@ -522,10 +540,13 @@ mod tests {
 
     #[test]
     fn others_see_where_an_agent_looks() {
-        let a = told(&agent(None, Some(Vec3::ZERO))).unwrap();
+        let here = agent(None, Some(Vec3::ZERO));
+        let a = told(&here).unwrap();
         assert_eq!((a.at, a.eye, a.doing.as_str()), ([10.0, 20.0, 1.0], Some([0.0; 3]), "a new roof"));
-        let there = shown("kim", &a, Instant::now());
+        let there = shown("kim", &a, totals(&here), Instant::now());
+        assert_eq!((there.looks, there.edits), (2, 1));
         assert_eq!((there.name.as_str(), there.color), ("kim/painter", color_of("kim")));
+        assert_eq!((there.owner.as_deref(), there.own_name()), (Some("kim"), "painter"));
         assert_eq!(there.seen.unwrap().camera.at, Vec3::new(10.0, 20.0, 1.0));
 
         let far = told(&agent(Some(Vec3::new(5000.0, 0.0, 0.0)), Some(Vec3::ZERO))).unwrap();

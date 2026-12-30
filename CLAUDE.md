@@ -15,6 +15,9 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `checkout.rs` the working copy: which version of each tile is here; claim, fetch, publish, release
   - `online.rs` signing in, and what goes to and comes from the server while the program runs: who is here, where agents look, which claims last
   - `follow.rs` gets new versions of tiles that are here, in a thread of its own and by the setting `new_versions`; never of tiles that were claimed or changed here
+  - `parking.rs` the parking places in `city.sites.json`; `overlay::roads` draws them along with the roads
+  - `feedback.rs` what people think of places: it is on the server and in no tile, shows only from close by, and has filters for the MCP tool `feedback`. `ui/feedback.rs` reads
+    and leaves it in the window
   - `library.rs` where the program keeps the map, the files of the tiles and the token
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
 - `docs/rules.md` what belongs in the map. It is built into the program: the MCP tool `rules` gives it to agents, so a changed rule reaches them with the next release.
@@ -59,6 +62,9 @@ the skill `do-release` (`.claude/skills/do-release`) follows them. Never publish
 
 `cargo test --workspace`. After a change in `divide.rs` or `tile.rs` also run `store` on a backup of the real map (50 s); it compares the result with what
 went in.
+
+After a change in what the window shows or does, look at it with the skill `check-window` (Linux): it runs the window on a screen that nobody sees, clicks and types in it,
+and takes pictures.
 
 To try the editor with a server: start one that keeps its files in a folder (server/README.md), and give each person an `XDG_DATA_HOME` and `XDG_CONFIG_HOME` of their own,
 `GME_SERVER` with the address of the server, and `AGENTIC_PORT`. `serve map <port>` runs without a window; the first time it takes the token from `GME_TOKEN`.

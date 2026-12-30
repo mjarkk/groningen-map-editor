@@ -6,6 +6,7 @@ pub mod blobs;
 pub mod claims;
 pub mod config;
 pub mod db;
+pub mod feedback;
 pub mod page;
 pub mod people;
 pub mod presence;

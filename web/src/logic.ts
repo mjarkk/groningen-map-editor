@@ -11,7 +11,7 @@ export function kindOf(tile: TileState | undefined, me: string): Kind {
   return tile?.version ? 'free' : 'empty'
 }
 
-function count(n: number, one: string): string {
+export function count(n: number, one: string): string {
   return `${n} ${one}${n === 1 ? '' : 's'}`
 }
 

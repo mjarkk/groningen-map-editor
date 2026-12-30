@@ -24,6 +24,7 @@ use gpui_kit_assets::IconName;
 use crate::desktop;
 use crate::labels;
 use crate::mcp::Served;
+use crate::online::color_of;
 use crate::overlay;
 use crate::render::{Camera, Mode, Picture, View, game_runs};
 use crate::session::{Agent, Eyes, Session};
@@ -33,6 +34,7 @@ use shared::grid::Tile;
 mod config;
 mod download;
 mod enter;
+mod feedback;
 
 /// Often enough to see edits come in, rare enough to cost nothing when nobody works.
 pub(crate) const LOOK_FOR_CHANGES: Duration = Duration::from_millis(150);
@@ -43,6 +45,10 @@ const TWO_COLUMNS_FROM: f32 = 2.5;
 const CARD_TEXT: f32 = 50.0;
 const CAPTION: f32 = 56.0;
 const GAP: f32 = 8.0;
+/// Of the name of a person over their agents.
+const HEADING: f32 = 24.0;
+/// The least width of a picture in the agents view.
+const NARROWEST: f32 = 360.0;
 /// How long a message stays over the window, and the speed of flying after it was scrolled.
 const NOTICE: Duration = Duration::from_secs(8);
 const SPED: Duration = Duration::from_millis(1500);
@@ -177,9 +183,12 @@ struct Key {
     world: Option<PathBuf>,
     rev: u64,
     agents: Vec<(String, u64, u64)>,
-    show: [bool; 5],
+    show: [bool; 6],
     /// `Online::news` while the tiles are shown.
     tiles: u64,
+    /// Which state of the feedback, and the spot that new feedback is being written for.
+    feedback: u64,
+    spot: Option<Vec3>,
     mode: Mode,
 }
 
@@ -245,6 +254,9 @@ struct Editor {
     labelled: bool,
     /// The borders of the tiles are drawn.
     bordered: bool,
+    /// Feedback that is close by is shown.
+    pinned: bool,
+    note: feedback::Note,
     mode: Mode,
     follow: Option<String>,
     /// Per agent: number of its picture, width it was made for, picture.
@@ -309,6 +321,8 @@ pub(crate) fn sign_of(a: &Agent) -> (IconName, String) {
         "checking" => sign(IconName::ListChecks, "Checking for faults"),
         "reading history" => sign(IconName::ScrollText, "Reading the history"),
         "exporting" => sign(IconName::Upload, "Exporting"),
+        "reading feedback" => sign(IconName::MessageSquare, "Reading feedback"),
+        "leaving feedback" => sign(IconName::MessageSquarePlus, "Leaving feedback"),
         "project" => sign(IconName::FolderOpen, "Working on the project"),
         d if d.starts_with("undid") => sign(IconName::Undo2, "Undoing a change"),
         _ if a.purpose.as_ref() == Some(&a.doing) => sign(IconName::Pencil, "Editing"),
@@ -327,7 +341,9 @@ fn ago(a: &Agent) -> String {
 
 fn totals(a: &Agent) -> String {
     if a.looks + a.edits == 0 {
-        return "has not looked or changed anything here".into();
+        // Editors up to 0.1.1 do not tell what their agents did.
+        let none = if a.owner.is_some() { "no looks or edits known" } else { "has not looked or changed anything here" };
+        return none.into();
     }
     format!("{} looks and {} edits in total", a.looks, a.edits)
 }
@@ -342,7 +358,6 @@ fn counts(a: &Agent) -> Div {
     h_flex()
         .flex_none()
         .gap_2()
-        // Of agents of other people the numbers are not known.
         .when(a.looks + a.edits > 0, |d| {
             d.child(count(IconName::Eye, a.looks))
                 .child(count(IconName::SquarePen, a.edits))
@@ -404,48 +419,26 @@ fn segmented<V: Copy + PartialEq + 'static>(
         .children(choices)
 }
 
-/// Width and height of a tile, so that `n` of them fill `w` by `h` with the largest pictures.
-/// Pictures stay between 4:3 and 2:1: agents mostly send 16:9, and more would be cut off.
-fn tiles(n: usize, w: f32, h: f32) -> (f32, f32) {
-    let n = n.max(1);
-    let room = |columns: usize| {
-        let (rows, columns) = (n.div_ceil(columns) as f32, columns as f32);
-        (
-            ((w - GAP * (columns + 1.0)) / columns).max(0.0),
-            ((h - GAP * (rows + 1.0)) / rows - CAPTION).max(0.0),
-        )
-    };
-    let seen = |(wide, high): (f32, f32)| high.min(wide * 9.0 / 16.0);
-    let (wide, high) = (1..=n)
-        .map(room)
-        .max_by(|a, b| seen(*a).total_cmp(&seen(*b)))
-        .unwrap_or_default();
-    // Below this nothing can be seen any more; the view scrolls instead.
-    if seen((wide, high)) < 135.0 {
-        return (240.0, 135.0 + CAPTION);
-    }
-    let high = high.min(wide * 0.75);
-    (wide.min(high * 2.0).floor(), (high + CAPTION).floor())
+/// How many pictures stand beside each other in the agents view, and how wide they are: together they fill the width.
+fn columns(w: f32) -> (usize, f32) {
+    let n = ((w - GAP) / (NARROWEST + GAP)).floor().max(1.0);
+    (n as usize, ((w - GAP) / n - GAP).floor().max(0.0))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CAPTION, GAP, tiles};
+    use super::{GAP, NARROWEST, columns};
 
     #[test]
-    fn tiles_fill_the_view_without_running_over() {
-        for n in 1..=24 {
-            let (w, h) = (1600.0, 900.0);
-            let (tw, th) = tiles(n, w, h);
-            let columns = ((w - GAP) / (tw + GAP)).floor() as usize;
-            let rows = n.div_ceil(columns) as f32;
-            assert!(
-                rows * (th + GAP) + GAP <= h + 1.0 && th > CAPTION,
-                "{n}: {tw} x {th}"
-            );
+    fn pictures_fill_the_width_without_running_over() {
+        for w in (400..4000).step_by(7).map(|w| w as f32) {
+            let (n, wide) = columns(w);
+            let all = n as f32 * (wide + GAP) + GAP;
+            assert!(all <= w && all > w - n as f32 - 1.0, "{w}: {n} of {wide}");
+            assert!(wide >= NARROWEST, "{w}: {n} of {wide}");
         }
-        assert_eq!(tiles(500, 1600.0, 900.0).0, 240.0);
-        assert!(tiles(0, 0.0, 0.0).0 > 0.0);
+        assert_eq!(columns(0.0), (1, 0.0), "before the window was laid out");
+        assert_eq!(columns(300.0).0, 1);
     }
 }
 
@@ -531,6 +524,8 @@ impl Editor {
             edits: true,
             labelled: false,
             bordered: true,
+            pinned: true,
+            note: feedback::Note::new(window, cx),
             mode: Mode::Game,
             follow: None,
             thumbs: HashMap::new(),
@@ -721,8 +716,11 @@ impl Editor {
                 self.edits,
                 self.labelled,
                 self.bordered,
+                self.pinned,
             ],
             tiles: if self.bordered { self.session.online.news() } else { 0 },
+            feedback: self.session.online.feedback_revision(),
+            spot: self.note.spot(),
             mode: self.mode,
         })
     }
@@ -732,7 +730,7 @@ impl Editor {
         let Some(drawn) = &self.drawn else {
             return true;
         };
-        let by_person = |k: &Key| (k.camera, k.width, k.height, k.show, k.mode);
+        let by_person = |k: &Key| (k.camera, k.width, k.height, k.show, k.mode, k.feedback, k.spot);
         match by_person(drawn) == by_person(key) && drawn.world == key.world {
             true => drawn != key && !game_runs(),
             false => true,
@@ -779,6 +777,7 @@ impl Editor {
                 overlay::tiles(&self.session.online.overview(), &key.camera, &mut view.lines);
                 view.on_top |= key.camera.flat.is_some();
             }
+            self.draw_pins(&key, &mut view);
         }
         self.waiting = true;
         self.drawn = Some(key);
@@ -830,7 +829,7 @@ impl Editor {
         let agents = agents.into_iter().map(|a| {
             let seen = a.seen.as_ref().map_or(0, |s| s.number + 1);
             let rest = a.last.elapsed().as_secs() / 10;
-            (a.name, seen, rest, a.edits as u64)
+            (a.name, seen, rest, (a.looks + a.edits) as u64)
         });
         (rev.unwrap_or(self.news.0), agents.collect(), self.session.online.news())
     }
@@ -1129,12 +1128,36 @@ impl Editor {
         Some(made)
     }
 
+    /// How many agents each person has, in the order of `Session::everyone`, and the name to put over them. No names when all are of the
+    /// person here.
+    fn groups(&self, agents: &[Agent]) -> Vec<(usize, Option<Div>)> {
+        let others = agents.iter().any(|a| a.owner.is_some());
+        let me = &self.session.online.overview().me;
+        let groups = agents.chunk_by(|a, b| a.owner == b.owner).map(|group| {
+            let (name, color) = match &group[0].owner {
+                Some(owner) => (owner.clone(), group[0].color),
+                None => (format!("{me} (you)"), color_of(me)),
+            };
+            let heading = h_flex()
+                .flex_none()
+                .h(px(HEADING))
+                .gap_2()
+                .text_sm()
+                .child(dot(color).size_2())
+                .child(div().min_w_0().truncate().child(name));
+            (group.len(), others.then_some(heading))
+        });
+        groups.collect()
+    }
+
     fn overview(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = cx.entity();
         let agents = self.session.everyone();
+        let groups = self.groups(&agents);
         let (size, scale) = self.grid;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let (tile_w, tile_h) = tiles(agents.len(), w, h);
+        let (columns, tile_w) = columns(w);
+        let tile_h = (tile_w * 9.0 / 16.0).floor() + CAPTION;
         let sharp = ((tile_w * scale / 320.0).ceil() as u32).clamp(1, 8) * 320;
         let agents: Vec<_> = agents
             .into_iter()
@@ -1147,10 +1170,6 @@ impl Editor {
         let (muted, border, card) = (theme.muted_foreground, theme.border, theme.group_box);
         let empty = agents.is_empty();
         let tiles_here = self.session.online.overview();
-        // Where they fit, the tiles stand in the middle.
-        let columns = ((w - GAP) / (tile_w + GAP)).floor().max(1.0) as usize;
-        let rows = agents.len().div_ceil(columns) as f32;
-        let above = ((h - rows * (tile_h + GAP) - GAP) / 2.0).max(0.0);
         let shown: Vec<_> = agents
             .into_iter()
             .enumerate()
@@ -1180,7 +1199,7 @@ impl Editor {
                             .text_color(muted)
                             .map(|d| match picture {
                                 Some(p) => d.child(img(p).size_full().object_fit(ObjectFit::Cover)),
-                                None => d.child(match a.focus.filter(|_| a.looks == 0) {
+                                None => d.child(match a.focus.filter(|_| a.looks == 0 || a.owner.is_some()) {
                                     Some(f) if tiles_here.here(f).is_none() => {
                                         format!("Tile {} is not on this computer yet", Tile::at([f.x.into(), f.y.into()]))
                                     }
@@ -1200,7 +1219,7 @@ impl Editor {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_sm().truncate().child(a.name.clone()))
+                                    .child(div().text_sm().truncate().child(a.own_name().to_owned()))
                                     .child(
                                         div()
                                             .text_xs()
@@ -1216,6 +1235,18 @@ impl Editor {
                         this.follow = Some(name.clone());
                         cx.notify();
                     }))
+            })
+            .collect();
+        let mut shown = shown.into_iter();
+        let shown: Vec<_> = groups
+            .into_iter()
+            .map(|(n, heading)| {
+                let rows = (0..n).step_by(columns).map(|from| {
+                    let row: Vec<_> = shown.by_ref().take(columns.min(n - from)).collect();
+                    h_flex().flex_none().gap(px(GAP)).children(row)
+                });
+                let rows: Vec<_> = rows.collect();
+                v_flex().flex_none().children(heading).child(v_flex().gap(px(GAP)).children(rows))
             })
             .collect();
         div()
@@ -1240,19 +1271,16 @@ impl Editor {
                 .size_full(),
             )
             .child(
-                h_flex()
+                v_flex()
                     .size_full()
-                    .flex_wrap()
                     .items_start()
-                    .content_start()
-                    .justify_center()
                     .p(px(GAP))
-                    .pt(px(GAP + if empty { 0.0 } else { above }))
                     .gap(px(GAP))
                     .children(shown)
                     .when(empty, |d| {
                         d.child(
                             v_flex()
+                                .w_full()
                                 .items_center()
                                 .gap_3()
                                 .pt(px((h / 2.0 - 70.0).max(0.0)))
@@ -1335,9 +1363,11 @@ impl Editor {
             1 => "1 agent".to_owned(),
             n => format!("{n} agents"),
         };
+        let groups = self.groups(&agents);
+        let names = groups.iter().filter(|(_, h)| h.is_some()).count() as f32;
         let preview = (396. / cards.len().max(1) as f32).clamp(56., 132.);
-        let fit = self.list_height / (preview + CARD_TEXT + GAP);
-        let two = fit > 0.0 && cards.len() as f32 > TWO_COLUMNS_FROM * fit;
+        let long = cards.len() as f32 * (preview + CARD_TEXT + GAP) + names * (HEADING + GAP);
+        let two = self.list_height > 0.0 && long > TWO_COLUMNS_FROM * self.list_height;
         let me = cx.entity();
         let agent_cards: Vec<_> = cards
             .into_iter()
@@ -1381,7 +1411,7 @@ impl Editor {
                                             .min_w_0()
                                             .truncate()
                                             .text_sm()
-                                            .child(a.name.clone()),
+                                            .child(a.own_name().to_owned()),
                                     )
                                     .child(div().text_xs().text_color(muted).child(ago(&a))),
                             )
@@ -1402,6 +1432,13 @@ impl Editor {
                     }))
             })
             .collect();
+        let empty = agent_cards.is_empty();
+        let mut agent_cards = agent_cards.into_iter();
+        let mut listed: Vec<AnyElement> = vec![];
+        for (n, heading) in groups {
+            listed.extend(heading.map(|h| h.w_full().into_any_element()));
+            listed.extend(agent_cards.by_ref().take(n).map(IntoElement::into_any_element));
+        }
         v_flex()
             .id("sidebar")
             .w(px(if two { 420. } else { 260. }))
@@ -1412,7 +1449,7 @@ impl Editor {
             .p_3()
             .gap_2()
             .child(div().text_xs().text_color(muted).child(heading))
-            .when(agent_cards.is_empty(), |d| {
+            .when(empty, |d| {
                 d.child(
                     div()
                         .text_xs()
@@ -1448,7 +1485,7 @@ impl Editor {
                             .items_start()
                             .content_start()
                             .gap(px(GAP))
-                            .children(agent_cards)
+                            .children(listed)
                             .overflow_y_scrollbar(),
                     ),
             )
@@ -1543,6 +1580,7 @@ impl Editor {
             2 => self.edits = on,
             3 => self.labelled = on,
             4 => self.bordered = on,
+            5 => self.pinned = on,
             _ => self.mode = if on { Mode::Collision } else { Mode::Game },
         }
         cx.notify();
@@ -1568,6 +1606,7 @@ impl Editor {
             self.edits,
             self.labelled,
             self.bordered,
+            self.pinned,
             self.mode == Mode::Collision,
         ];
         let memory = self.session.renderer.memory().map(|m| {
@@ -1592,7 +1631,7 @@ impl Editor {
                 }
             })
             .content(move |_, _, cx| {
-                let names = ["Roads", "Viewpoints", "Edits", "Labels", "Tiles", "Collision view"];
+                let names = ["Roads", "Viewpoints", "Edits", "Labels", "Tiles", "Feedback", "Collision view"];
                 let layers = names.into_iter().enumerate().map(|(i, name)| {
                     let me = me.clone();
                     Checkbox::new(("layer", i))
@@ -1627,6 +1666,7 @@ impl Editor {
             .small()
             .icon(IconName::CircleQuestionMark)
             .tooltip(how);
+        let leave = self.feedback_button(cx);
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         div()
@@ -1651,6 +1691,7 @@ impl Editor {
                     .child(from)
                     .child(div().w(px(1.)).h_5().mx_1().bg(border))
                     .child(layers)
+                    .child(leave)
                     .child(help),
             )
     }
@@ -1765,6 +1806,8 @@ impl Editor {
         let speed = self.sped.map(|_| format!("{:.0} m/s", self.speed));
         let controls = (!empty).then(|| self.map_controls(cx));
         let fetch = self.nothing_here(cx);
+        let pins = self.feedback_chips(cx);
+        let card = self.feedback_card(cx);
         let notice = self.notice(px(64.), cx);
         div()
             .id("viewport")
@@ -1794,6 +1837,7 @@ impl Editor {
                 .size_full(),
             )
             .children(labels)
+            .children(pins)
             .children(speed.map(|speed| {
                 div()
                     .absolute()
@@ -1808,12 +1852,22 @@ impl Editor {
             }))
             .children(controls)
             .children(fetch)
+            .children(card)
             .children(notice)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     this.drag = Some(e.position);
+                    this.press(e.position);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    // Or the window takes the keys back from the text.
+                    window.prevent_default();
+                    this.write_at(e.position, window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
@@ -1827,8 +1881,9 @@ impl Editor {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                cx.listener(|this, e: &MouseUpEvent, window, cx| {
                     this.drag = None;
+                    this.let_go(e.position, window, cx);
                     cx.notify();
                 }),
             )
@@ -1872,12 +1927,15 @@ impl Render for Editor {
             .bg(background)
             .text_color(foreground)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let k = &e.keystroke;
                 let flying =
                     ["w", "a", "s", "d", "q", "e"].contains(&k.key.to_lowercase().as_str());
                 if this.watching == Watching::Config && k.key == "escape" {
                     return this.watch(Watching::Map, cx);
+                }
+                if this.map_shown() && k.key == "escape" {
+                    return this.close_feedback(window, cx);
                 }
                 if flying
                     && !k.modifiers.control

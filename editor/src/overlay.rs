@@ -5,6 +5,7 @@ use glam::Vec3;
 use crate::labels::{Label, Place};
 use crate::model::{World, now};
 use crate::online::{Overview, Shown, color_of};
+use crate::parking;
 use crate::render::{Camera, Flat, Line, Picture, View};
 use crate::session::Agent;
 
@@ -17,7 +18,7 @@ fn line(a: Vec3, b: Vec3, color: [f32; 4], pixels: f32) -> Line {
     }
 }
 
-/// AI roads: blue for one direction, green for two, with arrows and node marks.
+/// AI roads: blue for one direction, green for two, with arrows and node marks. With the parking places, in purple.
 pub fn roads(
     world: &World,
     around: Vec3,
@@ -76,6 +77,23 @@ pub fn roads(
                     ));
                 }
             }
+        }
+    }
+    parked(world, around, radius, lines, flats);
+}
+
+fn parked(world: &World, around: Vec3, radius: f32, lines: &mut Vec<Line>, flats: &mut Vec<Flat>) {
+    /// Tiles of others could have any number, and all of them must fit in one buffer of the card.
+    const MOST: usize = 100_000;
+    let near = |o: &&parking::Outline| (o[0] - around).truncate().length() < radius;
+    for corners in parking::outlines(world).iter().filter(near).take(MOST) {
+        let [a, b, c, d] = corners.map(|p| p + Vec3::Z * 0.12);
+        flats.extend([a, b, c, a, c, d].map(|v| Flat {
+            pos: v.into(),
+            color: [0.65, 0.1, 1.0, 0.4],
+        }));
+        for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+            lines.push(line(from, to, [0.65, 0.1, 1.0, 0.95], 1.5));
         }
     }
 }

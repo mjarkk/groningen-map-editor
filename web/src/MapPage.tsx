@@ -73,8 +73,10 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
 
   const tile = chosen === null ? undefined : byId.get(chosen)
   const claim = tile?.claim
-  const visitors = people.flatMap(({ name, agents }) =>
-    agents.filter((agent) => tileOf(agent) === chosen).map((agent) => ({ name, agent })),
+  const visitors = people.flatMap(({ name, agents, totals }) =>
+    agents
+      .map((agent, i) => ({ name, agent, totals: totals?.[i] }))
+      .filter(({ agent }) => tileOf(agent) === chosen),
   )
 
   return (
@@ -125,11 +127,11 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
             {claim?.note && <p className="note">{claim.note}</p>}
             {visitors.length > 0 && (
               <ul className="list" aria-label="Agents in this tile">
-                {visitors.map(({ name, agent }, i) => (
+                {visitors.map(({ name, agent, totals }, i) => (
                   // Two agents of one person may have the same name.
                   // oxlint-disable-next-line react/no-array-index-key
                   <li key={i}>
-                    {name}: <AgentLine agent={agent} onShow={show} />
+                    {name}: <AgentLine agent={agent} totals={totals} onShow={show} />
                   </li>
                 ))}
               </ul>

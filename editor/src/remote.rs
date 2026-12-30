@@ -10,9 +10,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use shared::api::{
-    Blob, Claim, ClaimTiles, Claims, Download, Downloads, Failure, MOST_BLOBS, Me, PROTOCOL,
-    Presence, Present, Publish, Published, ReleaseTiles, Released, Sha, TileState, Tiles, Upload, Uploads,
-    WantDownloads, WantUploads,
+    AllFeedback, Blob, Claim, ClaimTiles, Claims, DeleteFeedback, Download, Downloads, Failure, Feedback, MOST_BLOBS, Me,
+    NewFeedback, PROTOCOL, Presence, Present, Publish, Published, ReleaseTiles, Released, ResolveFeedback, Sha, TileState,
+    Tiles, Upload, Uploads, WantDownloads, WantUploads,
 };
 use shared::grid::Place;
 
@@ -190,6 +190,23 @@ impl Server {
     pub fn publish(&self, what: &Publish) -> Result<Vec<TileState>> {
         let done: Published = self.ask("/publish", Some(what))?;
         Ok(done.tiles)
+    }
+
+    pub fn feedback(&self) -> Result<AllFeedback> {
+        self.get("/feedback")
+    }
+
+    pub fn add_feedback(&self, new: &NewFeedback) -> Result<Feedback> {
+        self.ask("/feedback", Some(new))
+    }
+
+    pub fn resolve_feedback(&self, id: u64, wish: &ResolveFeedback) -> Result<Feedback> {
+        self.ask(&format!("/feedback/{id}/resolve"), Some(wish))
+    }
+
+    pub fn delete_feedback(&self, id: u64) -> Result<()> {
+        let done = self.ask(&format!("/feedback/{id}/delete"), Some(&DeleteFeedback {}));
+        done.map(|_: serde_json::Value| ())
     }
 
     /// Fetches what is not here yet.

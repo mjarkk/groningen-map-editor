@@ -62,6 +62,28 @@ CREATE TRIGGER version_made AFTER INSERT ON versions BEGIN UPDATE changed SET nu
 PRAGMA user_version = 1;
 ";
 
+/// What came after format 1. Only new tables, which a server from before does not look at, so it can still open the database.
+const ADDED: &str = "
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    z REAL NOT NULL,
+    text TEXT NOT NULL,
+    by TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    resolved_by TEXT,
+    resolved_at INTEGER,
+    resolved_note TEXT
+) STRICT;
+-- One row, as `changed`, for what `GET /feedback` gives.
+CREATE TABLE IF NOT EXISTS feedback_changed (number INTEGER NOT NULL) STRICT;
+INSERT INTO feedback_changed SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM feedback_changed);
+CREATE TRIGGER IF NOT EXISTS feedback_made AFTER INSERT ON feedback BEGIN UPDATE feedback_changed SET number = number + 1; END;
+CREATE TRIGGER IF NOT EXISTS feedback_resolved AFTER UPDATE ON feedback BEGIN UPDATE feedback_changed SET number = number + 1; END;
+CREATE TRIGGER IF NOT EXISTS feedback_deleted AFTER DELETE ON feedback BEGIN UPDATE feedback_changed SET number = number + 1; END;
+";
+
 pub fn open(path: &Path) -> Result<Connection, String> {
     let mut db = Connection::open(path).map_err(|e| e.to_string())?;
     prepare(&mut db).map_err(|e| e.to_string())?;
@@ -105,6 +127,9 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<()> {
     if format == 0 {
         tx.execute_batch(SCHEMA)?;
     }
+    if format <= 1 {
+        tx.execute_batch(ADDED)?;
+    }
     tx.commit()
 }
 
@@ -116,10 +141,17 @@ pub fn changed(tx: &Transaction) -> rusqlite::Result<u64> {
     tx.query_row("SELECT number FROM changed", [], |row| row.get(0))
 }
 
+pub fn feedback_changed(tx: &Transaction) -> rusqlite::Result<u64> {
+    tx.query_row("SELECT number FROM feedback_changed", [], |row| row.get(0))
+}
+
 /// At the start of the server: a number beyond all that were given out before, also when the database is an older copy.
 pub fn leap(tx: &Transaction, now: u64) -> rusqlite::Result<()> {
-    let text = "UPDATE changed SET number = MAX(number + 1, ? * 1000)";
-    tx.execute(text, [now]).map(drop)
+    for table in ["changed", "feedback_changed"] {
+        let text = format!("UPDATE {table} SET number = MAX(number + 1, ? * 1000)");
+        tx.execute(&text, [now])?;
+    }
+    Ok(())
 }
 
 pub fn setting(tx: &Transaction, name: &str) -> rusqlite::Result<Option<String>> {

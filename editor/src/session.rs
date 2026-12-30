@@ -74,7 +74,10 @@ pub struct Eyes {
 
 #[derive(Clone)]
 pub struct Agent {
+    /// Nobody else here has it: for an agent of somebody else it starts with their name.
     pub name: String,
+    /// The person it works for; None for those of the person at this computer.
+    pub owner: Option<String>,
     pub color: [f32; 3],
     pub seen: Option<Arc<Seen>>,
     /// Latest last.
@@ -88,6 +91,14 @@ pub struct Agent {
     pub edits: usize,
     /// Pictures of the map it got.
     pub looks: usize,
+}
+
+impl Agent {
+    /// The name without that of its owner, for where that is said already.
+    pub fn own_name(&self) -> &str {
+        let own = self.owner.as_ref().and_then(|o| self.name.strip_prefix(o.as_str())?.strip_prefix('/'));
+        own.filter(|n| !n.is_empty()).unwrap_or(&self.name)
+    }
 }
 
 /// Agents whose last picture stays at hand for `pick`.
@@ -737,6 +748,7 @@ impl Session {
         let color = COLORS[agents.len() % COLORS.len()];
         let a = agents.entry(name.to_owned()).or_insert_with(|| Agent {
             name: name.to_owned(),
+            owner: None,
             color,
             seen: None,
             sights: VecDeque::new(),
@@ -814,7 +826,7 @@ impl Session {
             .collect()
     }
 
-    /// Those here and those of other people, whose names start with the name of the person.
+    /// Those here, and then person by person those of others.
     pub fn everyone(&self) -> Vec<Agent> {
         let mut all = self.agents();
         all.extend(self.online.others());

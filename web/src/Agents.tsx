@@ -1,8 +1,8 @@
 // What agents say was written by other people: here it is only ever text.
 
-import type { AgentAt, PersonAt, TileId } from './api'
+import type { AgentAt, PersonAt, TileId, Totals } from './api'
 import { colourOf } from './colours'
-import { BASE, type Size, type Spot, type View, idOf, spotOf, timeLeft, wedge } from './logic'
+import { BASE, type Size, type Spot, type View, count, idOf, spotOf, timeLeft, wedge } from './logic'
 import { metresOf, squareAt } from './place'
 
 /** Pixels: a shorter look would not show its direction. */
@@ -82,8 +82,14 @@ export function Agents({ people, view, size, onChoose }: Props) {
   )
 }
 
-/** An agent in a list: what it does and where. */
-export function AgentLine({ agent, onShow }: { agent: AgentAt; onShow: (agent: AgentAt) => void }) {
+interface LineProps {
+  agent: AgentAt
+  totals: Totals | undefined
+  onShow: (agent: AgentAt) => void
+}
+
+/** An agent in a list: what it does and where, and how much it did. */
+export function AgentLine({ agent, totals, onShow }: LineProps) {
   return (
     <>
       <button type="button" className="link" onClick={() => onShow(agent)}>
@@ -91,6 +97,7 @@ export function AgentLine({ agent, onShow }: { agent: AgentAt; onShow: (agent: A
       </button>{' '}
       in {tileOf(agent) ?? 'no tile'}
       {agent.idle >= IDLE && `, idle for ${timeLeft(agent.idle)}`}
+      {totals && `, ${count(totals.looks, 'look')} and ${count(totals.edits, 'edit')} in total`}
       {agent.doing && <bdi className="note">{agent.doing}</bdi>}
     </>
   )
@@ -107,7 +114,7 @@ interface ListProps {
 
 /** Everybody who is here or has a claim. */
 export function Everybody({ people, claims, me, onChoose, onShow }: ListProps) {
-  const here = new Map(people.map((p) => [p.name, p.agents]))
+  const here = new Map(people.map((p) => [p.name, p]))
   const names = [...new Set([...here.keys(), ...claims.keys()])].toSorted((a, b) => a.localeCompare(b))
   return (
     <section>
@@ -115,7 +122,8 @@ export function Everybody({ people, claims, me, onChoose, onShow }: ListProps) {
       {names.length === 0 && <p>Nobody has a claim or an open editor.</p>}
       <ul className="everybody">
         {names.map((name) => {
-          const [agents, claim] = [here.get(name), claims.get(name)]
+          const [person, claim] = [here.get(name), claims.get(name)]
+          const agents = person?.agents
           return (
             <li key={name} className="person" style={colourOf(name)}>
               <div>
@@ -145,7 +153,7 @@ export function Everybody({ people, claims, me, onChoose, onShow }: ListProps) {
                     // Two agents of one person may have the same name.
                     // oxlint-disable-next-line react/no-array-index-key
                     <li key={i}>
-                      <AgentLine agent={agent} onShow={onShow} />
+                      <AgentLine agent={agent} totals={person?.totals?.[i]} onShow={onShow} />
                     </li>
                   ))}
                 </ul>
