@@ -15,7 +15,7 @@ use shared::api::{
 };
 use shared::grid::{Place, Tile};
 
-use crate::checkout::{self, Checkout, Hands, Outcome};
+use crate::checkout::{self, Checkout, Download, Hands, Outcome};
 use crate::library::Library;
 use crate::model::{World, now};
 use crate::remote::{Access, Server};
@@ -79,6 +79,7 @@ pub struct Online {
     /// Apart, so that it can be asked during a long transfer.
     server: Mutex<Option<Arc<Server>>>,
     overview: Mutex<Arc<Overview>>,
+    download: Mutex<Option<Download>>,
     heard: Mutex<Option<Heard>>,
     /// Goes up with every change of the overview.
     news: AtomicU64,
@@ -209,6 +210,11 @@ impl Online {
 
     pub fn overview(&self) -> Arc<Overview> {
         self.overview.lock().clone()
+    }
+
+    /// The tiles that are coming in now.
+    pub fn download(&self) -> Option<Download> {
+        self.download.lock().clone()
     }
 
     /// Agents of other people.
@@ -389,8 +395,10 @@ impl Session {
         let done = self.exclusive(|| {
             let save = || self.save().map(|_| ());
             let say = |s: String| self.say(s);
-            work(checkout, &Hands { world: &world, save: &save, say: &say })
+            let downloads = |d: Download| *self.online.download.lock() = Some(d);
+            work(checkout, &Hands { world: &world, save: &save, say: &say, downloads: &downloads })
         });
+        *self.online.download.lock() = None;
         let problem = self.online.overview.lock().problem.clone().filter(|_| done.is_err());
         self.online.show(checkout, &world.read(), None, problem);
         done

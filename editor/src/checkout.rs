@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use parking_lot::RwLock;
@@ -52,6 +53,22 @@ pub struct Hands<'a> {
     pub world: &'a RwLock<World>,
     pub save: &'a (dyn Fn() -> Result<()> + Sync),
     pub say: &'a (dyn Fn(String) + Sync),
+    pub downloads: &'a (dyn Fn(Download) + Sync),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Download {
+    pub tiles: Vec<Place>,
+    pub stage: Stage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    /// Finding out which files are needed.
+    Asking,
+    /// In bytes, of what was not here yet at `since`.
+    Getting { done: u64, all: u64, since: Instant },
+    Adding,
 }
 
 impl Hands<'_> {
@@ -242,6 +259,9 @@ impl Checkout {
         if lists.is_empty() {
             return self.settle(hands.world);
         }
+        let tiles: Vec<Place> = states.iter().map(|t| t.id).collect();
+        let tell = |stage| (hands.downloads)(Download { tiles: tiles.clone(), stage });
+        tell(Stage::Asking);
         self.server.fetch(&lists, &self.blobs, &|_, _| ())?;
         let with = states
             .iter()
@@ -252,9 +272,10 @@ impl Checkout {
         let mut files: Vec<Blob> = parts.iter().flat_map(|m| m.blobs()).collect();
         files.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
         files.dedup();
+        let since = Instant::now();
         self.server
-            .fetch(&files, &self.blobs, &hands.megabytes("Fetching"))?;
-        (hands.say)(format!("Putting {} tiles in the map", parts.len()));
+            .fetch(&files, &self.blobs, &|done, all| tell(Stage::Getting { done, all, since }))?;
+        tell(Stage::Adding);
         let mut loading = Loading::new(parts, &self.dir, &self.blobs)?;
         let level = hands.world.read().level.clone();
         loading.pictures(&self.dir.join("level"), &level, &self.blobs)?;
@@ -303,7 +324,6 @@ impl Checkout {
         let list: Vec<Place> = places.iter().copied().collect();
         self.server.claim(&list, note)?;
         self.look(hands.world)?;
-        let done = self.fetch(places, hands)?;
         let around = places.iter().filter_map(|p| match p {
             Place::At(t) => Some(t.neighbours().map(Place::At)),
             Place::Base => None,
@@ -311,7 +331,10 @@ impl Checkout {
         let around: BTreeSet<Place> = around.flatten().chain([Place::Base]).collect();
         let touched = hands.world.read().touched.clone();
         let around: BTreeSet<Place> = around.difference(&touched).copied().collect();
-        self.fetch(&around, hands)?;
+        // In one go: that is one download to follow.
+        let mut done = self.fetch(&around.union(places).copied().collect(), hands)?;
+        done.done.retain(|(p, _)| places.contains(p));
+        done.unchanged.retain(|p| places.contains(p));
         Ok(done)
     }
 
