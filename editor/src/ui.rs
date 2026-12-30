@@ -13,7 +13,6 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
     scroll::ScrollableElement as _,
@@ -24,7 +23,7 @@ use gpui_kit_assets::IconName;
 
 use crate::desktop;
 use crate::labels;
-use crate::mcp::{self, Served};
+use crate::mcp::Served;
 use crate::overlay;
 use crate::render::{Camera, Mode, Picture, View, game_runs};
 use crate::session::{Agent, Eyes, Session};
@@ -181,8 +180,6 @@ struct Key {
     show: [bool; 5],
     /// `Online::news` while the tiles are shown.
     tiles: u64,
-    /// Corners drawn so far, and whether they are closed.
-    outline: (usize, bool),
     mode: Mode,
 }
 
@@ -191,6 +188,8 @@ struct Label {
     color: [f32; 3],
     x: f32,
     y: f32,
+    /// What is wider is cut off.
+    widest: f32,
     outside: bool,
 }
 
@@ -246,14 +245,6 @@ struct Editor {
     labelled: bool,
     /// The borders of the tiles are drawn.
     bordered: bool,
-    /// Corners of an area that is being drawn.
-    outline: Option<Vec<[f32; 3]>>,
-    /// The outline is closed and waits for its name.
-    naming: bool,
-    /// Where that name is typed.
-    area_input: Entity<InputState>,
-    /// Where the button went down, to tell a click from a drag.
-    pressed: Option<Point<Pixels>>,
     mode: Mode,
     follow: Option<String>,
     /// Per agent: number of its picture, width it was made for, picture.
@@ -280,7 +271,6 @@ struct Editor {
     outdated: bool,
     update: State,
     _tick: Task<()>,
-    _enter: Subscription,
 }
 
 fn image_of(width: u32, height: u32, pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
@@ -466,16 +456,6 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let area_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the area"));
-        let named = cx.subscribe_in(
-            &area_input,
-            window,
-            |this, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    this.save_area(window, cx);
-                }
-            },
-        );
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let tick = cx.spawn(async move |this, cx| {
@@ -551,10 +531,6 @@ impl Editor {
             edits: true,
             labelled: false,
             bordered: true,
-            outline: None,
-            naming: false,
-            area_input,
-            pressed: None,
             mode: Mode::Game,
             follow: None,
             thumbs: HashMap::new(),
@@ -578,7 +554,6 @@ impl Editor {
             outdated: false,
             update: State::default(),
             _tick: tick,
-            _enter: named,
         };
         me.go_to_start();
         me
@@ -616,7 +591,7 @@ impl Editor {
             return;
         }
         self.of = dir;
-        (self.outline, self.naming, self.flown) = (None, false, None);
+        self.flown = None;
     }
 
     /// Closes the map to sign in as somebody else.
@@ -748,7 +723,6 @@ impl Editor {
                 self.bordered,
             ],
             tiles: if self.bordered { self.session.online.news() } else { 0 },
-            outline: (self.outline.as_ref().map_or(0, Vec::len), self.naming),
             mode: self.mode,
         })
     }
@@ -758,7 +732,7 @@ impl Editor {
         let Some(drawn) = &self.drawn else {
             return true;
         };
-        let by_person = |k: &Key| (k.camera, k.width, k.height, k.show, k.outline, k.mode);
+        let by_person = |k: &Key| (k.camera, k.width, k.height, k.show, k.mode);
         match by_person(drawn) == by_person(key) && drawn.world == key.world {
             true => drawn != key && !game_runs(),
             false => true,
@@ -804,10 +778,6 @@ impl Editor {
             if self.bordered {
                 overlay::tiles(&self.session.online.overview(), &key.camera, &mut view.lines);
                 view.on_top |= key.camera.flat.is_some();
-            }
-            if let Some(corners) = &self.outline {
-                overlay::drawing(corners, self.naming, &mut view.lines);
-                view.on_top = true;
             }
         }
         self.waiting = true;
@@ -1010,86 +980,6 @@ impl Editor {
         (self.follow, self.flown) = (None, None);
     }
 
-    /// Where a corner of the outline shows in the picture, in units of the window from its corner.
-    fn on_screen(&self, p: [f32; 3]) -> Option<(f32, f32)> {
-        let size = self.area.0.size;
-        let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let (x, y, _) = self.camera.project(p.into(), w, h)?;
-        (x >= 0.0 && y >= 0.0 && x <= w && y <= h).then_some((x, y))
-    }
-
-    /// A click while drawing: another corner, or back on the first one, which closes the outline.
-    fn corner(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(corners) = self.outline.as_ref().filter(|_| !self.naming) else {
-            return;
-        };
-        let bounds = self.area.0;
-        let (x, y) = (
-            f32::from(at.x - bounds.origin.x),
-            f32::from(at.y - bounds.origin.y),
-        );
-        let first = corners.first().and_then(|p| self.on_screen(*p));
-        if corners.len() >= 3 && first.is_some_and(|(a, b)| (x - a).hypot(y - b) < 12.0) {
-            return self.close_outline(window, cx);
-        }
-        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let (from, dir) = self.camera.ray(x, y, w, h);
-        let Ok(world) = self.session.world() else {
-            return;
-        };
-        // The sky has no place on the map.
-        let Some(hit) = mcp::first_hit(&world.read(), from, dir) else {
-            return;
-        };
-        if let Some(corners) = &mut self.outline {
-            corners.push(hit.pos.into());
-        }
-        cx.notify();
-    }
-
-    fn close_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.naming || self.outline.as_ref().is_none_or(|c| c.len() < 3) {
-            return;
-        }
-        self.naming = true;
-        self.keys.clear();
-        self.area_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn stop_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.outline, self.naming) = (None, false);
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    /// Makes the label; an area that has this name already is drawn anew.
-    fn save_area(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.area_input.read(cx).value().trim().to_owned();
-        let Some(corners) = self.outline.as_ref().filter(|_| self.naming) else {
-            return;
-        };
-        let Ok(world) = self.session.world() else {
-            return;
-        };
-        let area = labels::Set {
-            name,
-            // Without heights: the outline lies on the ground, also where a roof was clicked.
-            area: Some(corners.iter().map(|p| vec![p[0], p[1]]).collect()),
-            ..Default::default()
-        };
-        match labels::change(&world, "person", &[area], &[]) {
-            Ok(_) => self.stop_drawing(window, cx),
-            Err(e) => {
-                self.session.say(format!("Failed: {e:#}"));
-                cx.notify();
-            }
-        }
-    }
-
     fn fly_to(&mut self, agent: &Agent) {
         self.follow = None;
         match (&agent.seen, agent.focus) {
@@ -1143,6 +1033,7 @@ impl Editor {
                 y: (y - 9.0).max(0.0),
                 text,
                 color: overlay::LABEL,
+                widest: 260.0,
                 outside: false,
             })
             .collect()
@@ -1161,6 +1052,7 @@ impl Editor {
                 y,
                 text,
                 color,
+                widest: overlay::TILE_NAME,
                 outside: false,
             }));
         }
@@ -1192,6 +1084,7 @@ impl Editor {
                     color: a.color,
                     x: x.clamp(8.0, (w - 180.0).max(8.0)),
                     y: (y - 30.0).clamp(8.0, (h - 34.0).max(8.0)),
+                    widest: 260.0,
                     outside: !inside,
                 })
             });
@@ -1722,22 +1615,6 @@ impl Editor {
                             .child(m)
                     }))
             });
-        let draw = Button::new("draw")
-            .ghost()
-            .small()
-            .icon(IconName::Pentagon)
-            .label("Draw area")
-            .selected(self.outline.is_some())
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.outline.is_some() {
-                    this.stop_drawing(window, cx);
-                } else {
-                    // What is there already is in sight while drawing.
-                    (this.outline, this.labelled) = (Some(vec![]), true);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }
-            }));
         let how = match self.camera.flat {
             Some(size) => format!("Drag to move · scroll to zoom · {size:.0} m high"),
             None => format!(
@@ -1774,7 +1651,6 @@ impl Editor {
                     .child(from)
                     .child(div().w(px(1.)).h_5().mx_1().bg(border))
                     .child(layers)
-                    .child(draw)
                     .child(help),
             )
     }
@@ -1875,7 +1751,7 @@ impl Editor {
                 .px_2()
                 .py(px(2.))
                 .gap_1()
-                .max_w(px(260.))
+                .max_w(px(l.widest))
                 .rounded_md()
                 .bg(rgba(0x000000b0))
                 .border_1()
@@ -1886,55 +1762,6 @@ impl Editor {
                 .child(div().truncate().child(l.text))
         });
         let labels: Vec<_> = labels.collect();
-        let corners = self.outline.iter().flatten().enumerate();
-        let corners: Vec<_> = corners
-            .filter_map(|(i, p)| {
-                let (x, y) = self.on_screen(*p)?;
-                // The first one is larger: a click on it closes the outline.
-                let size = if i == 0 { 12.0 } else { 8.0 };
-                Some(
-                    div()
-                        .absolute()
-                        .left(px(x - size / 2.0))
-                        .top(px(y - size / 2.0))
-                        .size(px(size))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(white())
-                        .bg(rgb_of(overlay::LABEL)),
-                )
-            })
-            .collect();
-        let naming = self.naming.then(|| {
-            h_flex()
-                .absolute()
-                .left_3()
-                .top_2()
-                .p_2()
-                .gap_2()
-                .rounded_md()
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
-                // Clicks here are not for the map below.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().w(px(260.)).child(Input::new(&self.area_input)))
-                .child(
-                    Button::new("save-area")
-                        .small()
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|this, _, window, cx| this.save_area(window, cx))),
-                )
-                .child(
-                    Button::new("drop-area")
-                        .small()
-                        .ghost()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| this.stop_drawing(window, cx))),
-                )
-        });
-        let drawing = self.outline.is_some() && !self.naming;
         let speed = self.sped.map(|_| format!("{:.0} m/s", self.speed));
         let controls = (!empty).then(|| self.map_controls(cx));
         let fetch = self.nothing_here(cx);
@@ -1967,22 +1794,6 @@ impl Editor {
                 .size_full(),
             )
             .children(labels)
-            .children(corners)
-            .children(naming)
-            .when(drawing, |d| {
-                d.cursor_crosshair().child(
-                    div()
-                        .absolute()
-                        .left_3()
-                        .top_2()
-                        .px_2()
-                        .rounded_md()
-                        .bg(rgba(0x000000b0))
-                        .text_xs()
-                        .text_color(white())
-                        .child("click the corners · click the first one or Enter to finish · Backspace removes one · Esc stops"),
-                )
-            })
             .children(speed.map(|speed| {
                 div()
                     .absolute()
@@ -2003,7 +1814,6 @@ impl Editor {
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     this.drag = Some(e.position);
-                    this.pressed = Some(e.position);
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
@@ -2017,15 +1827,8 @@ impl Editor {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.drag = None;
-                    let still = this.pressed.take().is_some_and(|from| {
-                        f32::from(e.position.x - from.x).hypot(f32::from(e.position.y - from.y))
-                            < 4.0
-                    });
-                    if still {
-                        this.corner(e.position, window, cx);
-                    }
                     cx.notify();
                 }),
             )
@@ -2069,30 +1872,14 @@ impl Render for Editor {
             .bg(background)
             .text_color(foreground)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 let k = &e.keystroke;
                 let flying =
                     ["w", "a", "s", "d", "q", "e"].contains(&k.key.to_lowercase().as_str());
-                // There the letters are typed into a name.
-                let typing = this.naming;
-                let drawing = this.map_shown() && this.outline.is_some();
                 if this.watching == Watching::Config && k.key == "escape" {
                     return this.watch(Watching::Map, cx);
                 }
-                if drawing && k.key == "escape" {
-                    return this.stop_drawing(window, cx);
-                }
-                if drawing && !this.naming && k.key == "enter" {
-                    return this.close_outline(window, cx);
-                }
-                if drawing && !this.naming && k.key == "backspace" {
-                    if let Some(corners) = &mut this.outline {
-                        corners.pop();
-                    }
-                    return cx.notify();
-                }
                 if flying
-                    && !typing
                     && !k.modifiers.control
                     && !k.modifiers.alt
                     && !k.modifiers.platform

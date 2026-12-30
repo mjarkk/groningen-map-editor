@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use crate::labels::{Label, Place};
 use crate::model::{World, now};
-use crate::online::{Overview, color_of};
+use crate::online::{Overview, Shown, color_of};
 use crate::render::{Camera, Flat, Line, Picture, View};
 use crate::session::Agent;
 
@@ -201,15 +201,47 @@ pub fn tiles(all: &Overview, camera: &Camera, lines: &mut Vec<Line>) {
     }
 }
 
-/// Names of the tiles in a view from above, and who claimed them, as (text, colour, x, y): at the top left of what is in view of each.
+/// What there is to say about a tile: who claimed it, and how the copy here differs from the version of everybody.
+fn status(all: &Overview, t: &Shown, coming: bool) -> Vec<String> {
+    let mut said = vec![match &t.claim {
+        Some(c) if all.is_mine(c) => "claimed by you".to_owned(),
+        Some(c) => format!("claimed by {}", c.by),
+        None if t.version == 0 => "empty".to_owned(),
+        None => "free".to_owned(),
+    }];
+    if t.touched {
+        said.push("changed here, not published".to_owned());
+    }
+    match t.here {
+        _ if coming => said.push("downloading".to_owned()),
+        None if t.version > 0 => said.push("not on this computer".to_owned()),
+        Some(here) if here < t.version => said.push("older version here".to_owned()),
+        _ => {}
+    }
+    said
+}
+
+/// The widest text about a tile.
+pub const TILE_NAME: f32 = 420.0;
+
+/// Names of the tiles with their status, as (text, colour, x, y). From above at the top left of what is in view of each; otherwise only
+/// the tile around the camera, in the corner.
 pub fn tile_names(
     all: &Overview,
     coming: &[shared::grid::Place],
     camera: &Camera,
     (width, height): (f32, f32),
 ) -> Vec<(String, [f32; 3], f32, f32)> {
+    let long = |text: &str| text.chars().count() as f32 * 7.0 + 24.0;
     if camera.flat.is_none() {
-        return vec![];
+        let tile = shared::grid::Tile::at([camera.eye.x.into(), camera.eye.y.into()]);
+        let place = shared::grid::Place::At(tile);
+        let Some(t) = all.tiles.get(&place) else {
+            return vec![];
+        };
+        let color = t.claim.as_ref().map_or(FREE, |c| color_of(&c.by));
+        let text = format!("{tile} · {}", status(all, t, coming.contains(&place)).join(" · "));
+        return vec![(text, color, 8.0, 8.0)];
     }
     let named = all.tiles.iter().filter_map(|(p, t)| {
         let tile = p.tile()?;
@@ -223,7 +255,6 @@ pub fn tile_names(
             return None;
         }
         let by = t.claim.as_ref().map(|c| c.by.as_str());
-        let fits = |text: &str| text.chars().count() as f32 * 7.0 + 24.0 < room;
         let mut texts = match by {
             Some(by) => vec![format!("{tile} · {by}"), by.to_owned()],
             None => vec![tile.to_string()],
@@ -231,7 +262,13 @@ pub fn tile_names(
         if coming.contains(p) {
             texts.insert(0, format!("{tile} · downloading"));
         }
-        Some((texts.into_iter().find(|t| fits(t))?, by.map_or(FREE, color_of), left, top))
+        // That a tile is free shows by its border: the word on every one of them would be too much.
+        let said = status(all, t, coming.contains(p));
+        if said != ["free"] {
+            texts.insert(0, format!("{tile} · {}", said.join(" · ")));
+        }
+        let text = texts.into_iter().find(|t| long(t) < room.min(TILE_NAME))?;
+        Some((text, by.map_or(FREE, color_of), left, top))
     });
     named.collect()
 }
@@ -265,17 +302,6 @@ pub fn labelled(labels: &[Label], lines: &mut Vec<Line>) {
                 }
             }
         }
-    }
-}
-
-/// An area while it is drawn: what is not closed yet is paler.
-pub fn drawing(corners: &[[f32; 3]], closed: bool, lines: &mut Vec<Line>) {
-    let next = corners.iter().cycle().skip(1);
-    for (i, (a, b)) in corners.iter().zip(next).enumerate() {
-        let open = i + 1 == corners.len() && !closed;
-        let color = [LABEL[0], LABEL[1], LABEL[2], if open { 0.35 } else { 1.0 }];
-        let up = |p: &[f32; 3]| Vec3::from(*p) + Vec3::Z * 0.3;
-        lines.push(line(up(a), up(b), color, 3.0));
     }
 }
 
@@ -388,5 +414,50 @@ pub fn center_of(camera: &Camera) -> (Vec3, f32) {
     match camera.flat {
         Some(h) => (camera.at, h),
         None => (camera.eye, 500.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::api::Claim;
+    use shared::grid::Tile;
+
+    #[test]
+    fn a_tile_says_how_it_is_where_there_is_room() {
+        let [mine, theirs, free] = [[0.0, 0.0], [800.0, 0.0], [0.0, 800.0]].map(Tile::at);
+        let claim = |by: &str| Some(Claim { tile: shared::grid::Place::Base, by: by.into(), since: 0, until: 0, note: None });
+        let known = Shown { version: 2, here: Some(2), ..Default::default() };
+        let all = Overview {
+            me: "kim".into(),
+            tiles: [
+                (mine, Shown { claim: claim("kim"), touched: true, ..known.clone() }),
+                (theirs, Shown { claim: claim("sam"), here: Some(1), ..known.clone() }),
+                (free, known),
+            ]
+            .map(|(t, s)| (shared::grid::Place::At(t), s))
+            .into(),
+            ..Default::default()
+        };
+        let middle = |t: Tile| {
+            let [a, _, c, _] = t.outline();
+            Vec3::new((a[0] + c[0]) as f32 / 2.0, (a[1] + c[1]) as f32 / 2.0, 2.0)
+        };
+        let texts = |camera: &Camera| -> Vec<String> {
+            tile_names(&all, &[], camera, (1600.0, 900.0)).into_iter().map(|n| n.0).collect()
+        };
+        let inside = |t| texts(&Camera { eye: middle(t), at: middle(t) + Vec3::Y, fov: 60.0, flat: None });
+        assert_eq!(inside(mine), [format!("{mine} · claimed by you · changed here, not published")]);
+        assert_eq!(inside(theirs), [format!("{theirs} · claimed by sam · older version here")]);
+        assert_eq!(inside(free), [format!("{free} · free")]);
+        assert!(inside(Tile::at([9000.0, 9000.0])).is_empty(), "nothing is known about it");
+
+        let above = |t, high| {
+            let m = middle(t);
+            texts(&Camera::above(m.x, m.y, 0.0, high))
+        };
+        assert_eq!(above(theirs, 400.0), [format!("{theirs} · claimed by sam · older version here")]);
+        assert_eq!(above(free, 400.0), [free.to_string()], "no word about what is nothing special");
+        assert!(above(theirs, 6000.0).contains(&"sam".to_owned()), "far away only who claimed it");
     }
 }

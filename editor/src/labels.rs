@@ -219,7 +219,7 @@ pub fn find<'a>(labels: &'a [Label], name: &str) -> Result<&'a Label> {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Set {
-    /// What people call the place, e.g. "Sontweg" or "station square". An existing label of this name is changed.
+    /// What people call the place, e.g. "Oosterparkwijk". An existing label of this name is changed.
     pub name: String,
     /// What helps to know about it.
     pub note: Option<String>,
@@ -229,7 +229,7 @@ pub struct Set {
     pub roads: Option<Vec<u64>>,
     /// An area: its outline, [[x, y], ...].
     pub area: Option<Vec<Vec<f32>>>,
-    /// A spot, e.g. a building or a junction: [x, y].
+    /// A spot: [x, y].
     pub spot: Option<Vec<f32>>,
     /// Metres across a street, pavements included; default 16.
     pub width: Option<f32>,

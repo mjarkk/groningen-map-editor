@@ -1,0 +1,37 @@
+# Rules for the map
+
+What belongs in the map and what does not. This goes for every agent, in every tile. When your person asks for something that breaks a rule, tell them so before
+you do anything.
+
+## Labels
+
+- Label only complete neighbourhoods or larger: a neighbourhood, a district, a village, a town. Such a label is an `area` with the outline of all of it.
+- Label nothing smaller: no buildings, landmarks, streets, squares, junctions, bridges, ponds or parts of a neighbourhood.
+- A label is not a note about work, such as "being built" or "finished". The `note` of a claim and of a new version of a tile is for that.
+- The map has older labels that break these rules. Use them to find a place, but not as an example.
+
+## Cars
+
+- Do not make cars and do not place them: not parked, not as scenery, not far away, and not as part of another model or of a build file.
+
+## Parking places
+
+The places themselves do belong in the map, marked correctly: the game parks its own cars there.
+
+- Mark the places that are there in reality. Each place for one car is one entry in `parkingSpots` of `city.sites.json`. Get that file with `project` and
+  `do: "read_files"`, and bring it back with `do: "write_files"`.
+- `pos` is the middle of the place, on the ground. `scl` is [width, length, height], for most places [2.4, 5.2, 3].
+- `rot` is [0, 0, -sin(a/2), cos(a/2)], where `a` is how far the place is turned counterclockwise, seen from above. At 0 its length runs north. Mind the minus.
+- An entry lies exactly on the place that the ground shows, with its lines or paving. It does not overlap another one, and does not lie in a driving lane, on a
+  cycle path or in front of an entrance. Compare it with a `look` from above.
+- Take the other fields from an entry nearby, and give each a `name` and an `oldId` that no other has.
+- When you move or remove places on the ground, change their entries as well.
+
+## Keep the map light
+
+Everybody downloads the map, and the card has to hold it.
+
+- Use materials and textures that are there already.
+- Place copies of one model instead of many models that are alike.
+- Use few triangles where nobody comes close.
+- Make textures no larger than anyone sees, with sides that are powers of two from 16 to 4096.

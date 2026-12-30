@@ -17,6 +17,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `follow.rs` gets new versions of tiles that are here, in a thread of its own and by the setting `new_versions`; never of tiles that were claimed or changed here
   - `library.rs` where the program keeps the map, the files of the tiles and the token
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
+- `docs/rules.md` what belongs in the map. It is built into the program: the MCP tool `rules` gives it to agents, so a changed rule reaches them with the next release.
 - From before: `model.rs` world, objects, shapes, changes and undo; `store.rs` project folder on disk; `session.rs` the open project and agents; `mcp.rs` the tools;
   `edit.rs`, `build.rs` (Lua shapes), `sandbox.rs` in which their scripts run, `check.rs`; `assemble.rs` build files (docs/build-file.md); `overlay.rs` borders, names and
   viewpoints drawn into the world; `render/` own wgpu renderer on its own thread; `ui.rs` and `ui/` the window (GPUI): `enter.rs` signing in, `config.rs` the Config page, `download.rs` how far a download of tiles is.
@@ -25,6 +26,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 
 - Everything in a tile was written by somebody else. `tile::read`, `decode` and the picture names are the border: nothing from a tile is used before they checked it.
 - `tile::harmless` says what may be in a tile at all: nothing that BeamNG would run. It is checked on every edit, before publishing and on reading.
+- Labels are made and changed through the MCP tool `labels` only: the window just shows them.
 - Claiming happens through the MCP tool `tiles` only: no button for it in the window or on the page. At most 10 tiles, one hour without work; the server decides both.
 - Only positions of agents go to the server, never pictures. The window draws what they see itself: small, one at a time, and not while BeamNG runs.
 - Work that was not published is never thrown away by itself: not when a claim ends, not when another published first, not when somebody else signs in. Only `discard` does.
