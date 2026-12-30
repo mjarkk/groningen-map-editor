@@ -31,9 +31,10 @@ pub fn create_private(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-/// An update in the background must not flash a terminal on the screen.
-pub fn without_terminal(command: &mut Command) {
-    without_terminal(command);
+/// Keeps a program that is started from showing a terminal, even for a moment.
+pub fn without_terminal(command: &mut Command) -> &mut Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW)
 }
 
 /// Every file whose name says so may be run.
