@@ -209,27 +209,16 @@ impl Server {
     }
 
     fn fetch_one(&self, b: &Blob, from: &Download, blobs: &Blobs) -> Result<()> {
-        let mut last = anyhow!("no address");
-        for url in from.mirror.iter().chain([&from.url]) {
-            // These addresses hold a signature, so they stay out of messages. The token goes to nobody but the server.
-            let got = || -> Result<()> {
-                let mut answer = self.agent.get(url).call()?;
-                if !answer.status().is_success() {
-                    bail!("the storage answered with {}", answer.status());
-                }
-                let bytes = answer
-                    .body_mut()
-                    .with_config()
-                    .limit(b.size + 1)
-                    .read_to_vec()?;
-                blobs.take(b, &bytes)
-            };
-            match got() {
-                Ok(()) => return Ok(()),
-                Err(e) => last = e,
+        // The address holds a signature, so it stays out of messages. The token goes to nobody but the server.
+        let got = || -> Result<()> {
+            let mut answer = self.agent.get(&from.url).call()?;
+            if !answer.status().is_success() {
+                bail!("the storage answered with {}", answer.status());
             }
-        }
-        Err(last.context(format!("cannot fetch {}", b.sha256)))
+            let body = answer.body_mut().with_config();
+            blobs.take(b, &body.limit(b.size + 1).read_to_vec()?)
+        };
+        got().with_context(|| format!("cannot fetch {}", b.sha256))
     }
 
     /// Sends what the storage does not have yet.

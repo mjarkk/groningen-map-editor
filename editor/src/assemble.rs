@@ -1098,7 +1098,7 @@ impl Cleared {
                 self.lost
                     .extend(plan.takes().map(|(o, parts)| lost(trial, o, parts)));
                 if !plan.is_empty() {
-                    let done = plan.commit(trial, "", "").context("cut")?;
+                    let done = plan.commit(trial, "", "")?.context("cut")?;
                     self.cut += done.pieces.len();
                 }
             }
@@ -1563,7 +1563,7 @@ impl Plan for ScenePlan {
         reason(&self.report.name)
     }
 
-    fn commit(mut self, world: &mut World, by: &str, why: &str) -> Option<Assembled> {
+    fn commit(mut self, world: &mut World, by: &str, why: &str) -> Result<Option<Assembled>> {
         let still = self
             .objects
             .iter()
@@ -1581,7 +1581,7 @@ impl Plan for ScenePlan {
                 .iter()
                 .all(|(k, was)| world.files.get(k) == was.as_ref());
         if !still {
-            return None;
+            return Ok(None);
         }
         // Others may have added objects since; the new ones here still need their numbers.
         for (id, _) in &mut self.draft.objects {
@@ -1589,8 +1589,8 @@ impl Plan for ScenePlan {
                 *id = world.new_id();
             }
         }
-        let rev = world.commit(by, why, self.draft).rev;
-        Some(Assembled { rev, ..self.report })
+        let rev = world.change(by, why, self.draft)?.rev;
+        Ok(Some(Assembled { rev, ..self.report }))
     }
 }
 
@@ -1621,7 +1621,7 @@ mod tests {
             scene.missing(world)?;
             let made = scene.shapes(&self.0, &|_| {})?;
             let plan = plan(&world.frozen(), &self.0, &scene, &made, replace)?;
-            Ok(plan.commit(world, "a", "build of tile").unwrap())
+            Ok(plan.commit(world, "a", "build of tile").unwrap().unwrap())
         }
     }
 
@@ -1793,7 +1793,7 @@ mod tests {
         let plan = room
             .around(&w.frozen(), |w| plan(w, &t.0, &scene, &made, false))
             .unwrap();
-        let done = plan.commit(&mut w, "a", "build of tile").unwrap();
+        let done = plan.commit(&mut w, "a", "build of tile").unwrap().unwrap();
         let room = done.cleared.unwrap();
         assert_eq!(done.rev, before.1 + 1);
         assert_eq!([room.cut, room.deleted, room.changed], [1, 1, 0]);
@@ -1885,7 +1885,11 @@ mod tests {
         let gone: Vec<u64> = room.lost.iter().map(|l| l.id).collect();
         assert_eq!(gone, [ground, lights[1]]);
         assert!(area(&w, "stone") > 9999.0, "a plan changes nothing");
-        let rev = plan.commit(&mut w, "a", "build of tile").unwrap().rev;
+        let rev = plan
+            .commit(&mut w, "a", "build of tile")
+            .unwrap()
+            .unwrap()
+            .rev;
         assert!((area(&w, "stone") - 1900.0).abs() < 1.0);
         assert!((area(&w, "tower_glass") - 3300.0).abs() < 1.0);
         assert!(w.objects.contains_key(&lights[0]) && !w.objects.contains_key(&lights[1]));
@@ -1899,7 +1903,7 @@ mod tests {
             room.kept["lamps"].whole,
             BTreeSet::from([ground, lights[0]])
         );
-        plan.commit(&mut w, "a", "build of tile").unwrap();
+        plan.commit(&mut w, "a", "build of tile").unwrap().unwrap();
         assert!((area(&w, "stone") - 3300.0).abs() < 1.0);
 
         for wrong in [

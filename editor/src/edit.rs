@@ -591,14 +591,14 @@ fn change(
         })
         .collect();
     let middle = points.iter().sum::<Vec3>() / points.len().max(1) as f32;
-    let change = world.commit(
+    let change = world.change(
         by,
         why,
         Draft {
             objects: drafts.into_iter().collect(),
             ..Default::default()
         },
-    );
+    )?;
     Ok(Edited {
         rev: change.rev,
         added,
@@ -994,14 +994,14 @@ impl CutPlan {
     }
 
     /// None, changing nothing, when somebody changed one of the objects or shapes since; then make a new plan.
-    pub fn commit(self, world: &mut World, by: &str, why: &str) -> Option<CutDone> {
+    pub fn commit(self, world: &mut World, by: &str, why: &str) -> Result<Option<CutDone>> {
         let still = self.cuts.iter().all(|(o, shape, cut)| {
             world.objects.get(&o.id) == Some(o)
                 && world.shape_of(o).is_some_and(|s| s.hash == shape.hash)
                 && (self.delete || !world.shapes.contains_key(&cut.piece.name))
         });
         if !still {
-            return None;
+            return Ok(None);
         }
         let mut draft = Draft::default();
         let (mut pieces, mut ragged, mut unscripted, mut gone) = (vec![], 0, vec![], 0);
@@ -1035,15 +1035,15 @@ impl CutPlan {
                 draft.shapes.push((key, Some(cut.piece)));
             }
         }
-        Some(CutDone {
-            rev: world.commit(by, why, draft).rev,
+        Ok(Some(CutDone {
+            rev: world.change(by, why, draft)?.rev,
             pieces,
             gone,
             ragged,
             left: self.left.into_iter().collect(),
             unscripted,
             spared: self.spared,
-        })
+        }))
     }
 }
 
@@ -1283,7 +1283,7 @@ mod tests {
             keep: vec![],
         };
         let plan = plan_cut(&w, &area, "top", false, None).unwrap();
-        let done = plan.commit(&mut w, "a", "").unwrap();
+        let done = plan.commit(&mut w, "a", "").unwrap().unwrap();
         assert_eq!(done.pieces[0].2, 2);
         assert_eq!(w.objects.len(), before + 1);
         assert_eq!(done.unscripted, ["ground"]);

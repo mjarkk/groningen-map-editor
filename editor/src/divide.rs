@@ -856,6 +856,44 @@ fn surface(w: &World) -> BTreeMap<String, f64> {
     uses.par_iter().map(of).reduce(BTreeMap::new, add)
 }
 
+/// A loose file, without the order of its lists of things: tiles are put together in another order.
+fn unordered(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Array(list) => {
+            let mut list: Vec<Value> = list.iter().map(unordered).collect();
+            if list.iter().all(Value::is_object) {
+                list.sort_by_cached_key(Value::to_string);
+            }
+            list.into()
+        }
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), unordered(v))).collect(),
+        other => other.clone(),
+    }
+}
+
+/// The loose files (labels, signals, parking) and materials of a divided map that did not come back as they were.
+pub fn lost(before: &World, after: &World) -> Result<Vec<String>> {
+    let mut wrong = vec![];
+    let names: BTreeSet<&Arc<str>> = before.files.keys().chain(after.files.keys()).collect();
+    for name in names {
+        let read = |w: &World| -> Result<_> {
+            let bytes = w.files.get(name).map(|f| f.bytes()).transpose()?;
+            let json = bytes.map(|b| serde_json::from_slice(&b)).transpose();
+            Ok(json
+                .with_context(|| name.to_string())?
+                .map(|v| unordered(&v)))
+        };
+        if read(before)? != read(after)? {
+            wrong.push(format!("the file {name} is not the same"));
+        }
+    }
+    let differs = |(k, m): &(&Arc<str>, &Arc<Material>)| after.materials.get(*k) != Some(*m);
+    let materials = before.materials.iter().filter(differs);
+    wrong.extend(materials.map(|(k, _)| format!("the material {k} is not the same")));
+    Ok(wrong)
+}
+
 /// What another version of the same map lacks or has too much, by material. Empty when no surface got lost.
 pub fn differences(before: &World, after: &World) -> Vec<String> {
     let (a, b) = rayon::join(|| surface(before), || surface(after));

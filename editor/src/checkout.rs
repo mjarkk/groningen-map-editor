@@ -1,0 +1,532 @@
+//! The working copy: a project of which every part is a tile of the server. This knows which version of each tile is here, which are claimed,
+//! and what has to go over the network for the rest.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use shared::api::{Blob, NewVersion, Publish, Sha, TileState, Tiles};
+use shared::grid::Place;
+
+use crate::claims::SERVER;
+use crate::model::{World, now};
+use crate::remote::{Access, Server};
+use crate::tile::{self, Blobs, Known, Loading, Pictures};
+
+const LIST: &str = "tiles.json";
+const KNOWN: &str = "tiles";
+const STORED: &str = "pictures.json";
+
+/// A tile of which a version is here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub version: u32,
+    pub manifest: Option<Sha>,
+    /// Until when it is claimed by this person, as far as known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct List {
+    me: String,
+    tiles: BTreeMap<Place, Held>,
+}
+
+pub struct Checkout {
+    dir: PathBuf,
+    blobs: Blobs,
+    server: Server,
+    list: List,
+    /// What the server said last.
+    pub seen: Option<Tiles>,
+}
+
+/// What the work needs of the open project.
+pub struct Hands<'a> {
+    pub world: &'a RwLock<World>,
+    pub save: &'a (dyn Fn() -> Result<()> + Sync),
+    pub say: &'a (dyn Fn(String) + Sync),
+}
+
+impl Hands<'_> {
+    fn megabytes(&self, what: &'static str) -> impl Fn(u64, u64) + Sync + '_ {
+        move |done, all| {
+            (self.say)(format!(
+                "{what}: {} of {} MB",
+                done >> 20,
+                all.div_ceil(1 << 20)
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// With their new version.
+    pub done: Vec<(Place, u32)>,
+    pub unchanged: Vec<Place>,
+}
+
+pub fn is_one(dir: &Path) -> bool {
+    dir.join(LIST).is_file()
+}
+
+/// Makes the project in `dir` a working copy in which there is nothing yet.
+pub fn begin(dir: &Path, me: &str) -> Result<()> {
+    let list = List {
+        me: me.to_owned(),
+        ..Default::default()
+    };
+    Ok(fs::write(
+        dir.join(LIST),
+        serde_json::to_vec_pretty(&list)?,
+    )?)
+}
+
+impl Checkout {
+    pub fn open(dir: &Path, blobs: Blobs, access: Access) -> Result<Self> {
+        let list = serde_json::from_slice(&fs::read(dir.join(LIST))?).context(LIST)?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            blobs,
+            server: Server::new(access),
+            list,
+            seen: None,
+        })
+    }
+
+    pub fn me(&self) -> &str {
+        &self.list.me
+    }
+
+    pub fn held(&self) -> &BTreeMap<Place, Held> {
+        &self.list.tiles
+    }
+
+    /// Where may be worked, by what was known last. This is what counts until the server is asked, also without a network.
+    pub fn claimed(&self) -> BTreeSet<Place> {
+        let mine = self
+            .list
+            .tiles
+            .iter()
+            .filter(|(_, h)| h.until.is_some_and(|t| t > now()));
+        mine.map(|(p, _)| *p).collect()
+    }
+
+    fn write(&self) -> Result<()> {
+        let temp = self.dir.join("tiles.tmp");
+        fs::write(&temp, serde_json::to_vec_pretty(&self.list)?)?;
+        Ok(fs::rename(temp, self.dir.join(LIST))?)
+    }
+
+    fn known_file(&self, place: Place) -> PathBuf {
+        self.dir.join(KNOWN).join(format!("{place}.zst"))
+    }
+
+    fn known(&self, place: Place) -> Option<Known> {
+        let bytes = zstd::decode_all(fs::File::open(self.known_file(place)).ok()?).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn keep_known(&self, place: Place, known: &Known) -> Result<()> {
+        fs::create_dir_all(self.dir.join(KNOWN))?;
+        let bytes = zstd::encode_all(&serde_json::to_vec(known)?[..], 1)?;
+        Ok(fs::write(self.known_file(place), bytes)?)
+    }
+
+    fn state_of(&self, place: Place) -> Option<&TileState> {
+        self.seen.as_ref()?.tiles.iter().find(|t| t.id == place)
+    }
+
+    /// Asks the server how things are. Gives the claimed tiles that others published since, which must not happen.
+    pub fn look(&mut self, world: &RwLock<World>) -> Result<()> {
+        self.list.me = self.server.me()?.name;
+        self.seen = Some(self.server.tiles()?);
+        self.settle(world)
+    }
+
+    /// Opens the tiles that are claimed and here in the current version, and closes all others.
+    fn settle(&mut self, world: &RwLock<World>) -> Result<()> {
+        let seen = self.seen.as_ref().context("the server was not asked")?;
+        // Clocks differ, so the time that is left counts.
+        let skew = |until: u64| now() + until.saturating_sub(seen.now);
+        let mut mine = BTreeMap::new();
+        for t in &seen.tiles {
+            let claim = t.claim.as_ref().filter(|c| c.by == self.list.me);
+            let here = self.list.tiles.get(&t.id).map_or(0, |h| h.version) == t.version;
+            if let Some(c) = claim.filter(|_| here) {
+                mine.insert(t.id, skew(c.until));
+            }
+        }
+        for (p, h) in &mut self.list.tiles {
+            h.until = mine.get(p).copied();
+        }
+        for (p, until) in mine {
+            self.list.tiles.entry(p).or_default().until = Some(until);
+        }
+        world.write().open = Some(self.claimed());
+        self.write()
+    }
+
+    /// Those that have a newer version on the server than here.
+    pub fn outdated(&self, places: &BTreeSet<Place>) -> BTreeSet<Place> {
+        let newer = |p: &&Place| {
+            let there = self.state_of(**p).map_or(0, |t| t.version);
+            self.list.tiles.get(*p).map_or(0, |h| h.version) != there
+        };
+        places.iter().filter(newer).copied().collect()
+    }
+
+    /// Fetches the current version of these tiles and puts them in the map.
+    pub fn fetch(&mut self, places: &BTreeSet<Place>, hands: &Hands) -> Result<Outcome> {
+        let wanted = self.outdated(places);
+        let ours: Vec<String> = wanted
+            .intersection(&hands.world.read().touched)
+            .map(Place::to_string)
+            .collect();
+        if !ours.is_empty() {
+            bail!(
+                "tile {} was changed here and by somebody else on the server. Publishing it is no longer possible: let it go with `discard`, or \
+                 save what you made as a build file first",
+                ours.join(", ")
+            );
+        }
+        self.load(&wanted, hands)?;
+        let version = |p: &Place| (*p, self.list.tiles.get(p).map_or(0, |h| h.version));
+        Ok(Outcome {
+            done: wanted.iter().map(version).collect(),
+            unchanged: places.difference(&wanted).copied().collect(),
+        })
+    }
+
+    fn load(&mut self, places: &BTreeSet<Place>, hands: &Hands) -> Result<()> {
+        let states: Vec<TileState> = places
+            .iter()
+            .filter_map(|p| self.state_of(*p).cloned())
+            .collect();
+        let lists: Vec<Blob> = states.iter().filter_map(|t| t.manifest.clone()).collect();
+        if lists.is_empty() {
+            return self.settle(hands.world);
+        }
+        self.server.fetch(&lists, &self.blobs, &|_, _| ())?;
+        let with = states
+            .iter()
+            .filter_map(|t| Some((t.id, t.manifest.as_ref()?)));
+        let parts = with
+            .map(|(p, m)| tile::read(&self.blobs, &m.sha256, p))
+            .collect::<Result<Vec<_>>>()?;
+        let mut files: Vec<Blob> = parts.iter().flat_map(|m| m.blobs()).collect();
+        files.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
+        files.dedup();
+        self.server
+            .fetch(&files, &self.blobs, &hands.megabytes("Fetching"))?;
+        (hands.say)(format!("Putting {} tiles in the map", parts.len()));
+        let mut loading = Loading::new(parts, &self.dir, &self.blobs)?;
+        let level = hands.world.read().level.clone();
+        loading.pictures(&self.dir.join("level"), &level, &self.blobs)?;
+        let knowns = {
+            let mut world = hands.world.write();
+            // Somebody may have worked on while the files came in.
+            if let Some(p) = places.intersection(&world.touched).next() {
+                bail!("tile {p} was changed here meanwhile");
+            }
+            let (draft, knowns) = loading.draft(&world)?;
+            let last = draft.objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
+            world.next_id = world.next_id.max(last);
+            let names: Vec<String> = states
+                .iter()
+                .map(|t| format!("{} version {}", t.id, t.version))
+                .collect();
+            let why = match names.len() {
+                1..=5 => names.join(", "),
+                n => format!("{n} tiles"),
+            };
+            world.commit(SERVER, &why, draft);
+            knowns
+        };
+        // First the map and then the list: when this ends in between, the same tiles are fetched again and nothing changes.
+        (hands.save)()?;
+        for (place, known) in &knowns {
+            self.keep_known(*place, known)?;
+        }
+        for t in states {
+            let held = self.list.tiles.entry(t.id).or_default();
+            (held.version, held.manifest) = (t.version, t.manifest.map(|m| m.sha256));
+        }
+        self.settle(hands.world)
+    }
+
+    /// Claims tiles, all or none, and fetches them together with those around, in which one can then look but not work.
+    pub fn claim(
+        &mut self,
+        places: &BTreeSet<Place>,
+        note: Option<&str>,
+        hands: &Hands,
+    ) -> Result<Outcome> {
+        let list: Vec<Place> = places.iter().copied().collect();
+        self.server.claim(&list, note)?;
+        self.look(hands.world)?;
+        let done = self.fetch(places, hands)?;
+        let around = places.iter().filter_map(|p| match p {
+            Place::At(t) => Some(t.neighbours().map(Place::At)),
+            Place::Base => None,
+        });
+        let around: BTreeSet<Place> = around.flatten().chain([Place::Base]).collect();
+        let touched = hands.world.read().touched.clone();
+        let around: BTreeSet<Place> = around.difference(&touched).copied().collect();
+        self.fetch(&around, hands)?;
+        Ok(done)
+    }
+
+    /// Stores these tiles as a new version. Without `keep` this ends the claim, also of those in which nothing changed.
+    pub fn publish(
+        &mut self,
+        places: &BTreeSet<Place>,
+        note: &str,
+        keep: bool,
+        hands: &Hands,
+    ) -> Result<Outcome> {
+        self.look(hands.world)?;
+        let claimed = self.claimed();
+        let others: Vec<String> = places.difference(&claimed).map(Place::to_string).collect();
+        if !others.is_empty() {
+            bail!(
+                "tile {} is not claimed by you, or is not here in the current version",
+                others.join(", ")
+            );
+        }
+        // Closed from here on, so that nothing changes that would not be in the new version.
+        let (frozen, touched) = {
+            let mut world = hands.world.write();
+            if let Some(open) = &mut world.open {
+                open.retain(|p| !places.contains(p));
+            }
+            (world.frozen(), world.touched.clone())
+        };
+        let done = self.send(&frozen, places, note, keep, hands);
+        if done.is_ok() {
+            hands.world.write().touched = touched.difference(places).copied().collect();
+        }
+        let done = match done {
+            Ok(done) => done,
+            Err(e) => {
+                hands.world.write().open = Some(self.claimed());
+                return Err(e);
+            }
+        };
+        (hands.save)()?;
+        self.look(hands.world)?;
+        Ok(done)
+    }
+
+    fn send(
+        &mut self,
+        world: &World,
+        places: &BTreeSet<Place>,
+        note: &str,
+        keep: bool,
+        hands: &Hands,
+    ) -> Result<Outcome> {
+        let pictures = Pictures::of(&self.dir.join("level"), self.dir.join(STORED))?;
+        let (mut new, mut files, mut outcome) = (vec![], BTreeMap::new(), Outcome::default());
+        let mut knowns: BTreeMap<Place, (Known, Sha)> = BTreeMap::new();
+        for place in places {
+            (hands.say)(format!("Packing tile {place}"));
+            let before = self.known(*place);
+            let before: Vec<&Known> = before.iter().collect();
+            let (list, manifest) = tile::write(world, *place, &pictures, &before, &self.blobs)?;
+            let held = self.list.tiles.get(place).cloned().unwrap_or_default();
+            if held.manifest.as_ref() == Some(&list.sha256) {
+                outcome.unchanged.push(*place);
+                continue;
+            }
+            let blobs = manifest.blobs();
+            let prints: HashMap<Arc<str>, u64> = world
+                .shapes
+                .iter()
+                .map(|(k, s)| (k.clone(), s.hash))
+                .collect();
+            knowns.insert(*place, (Known::of(&manifest, &prints), list.sha256.clone()));
+            new.push(NewVersion {
+                tile: *place,
+                base: held.version,
+                manifest: list.sha256.clone(),
+                blobs: blobs.iter().map(|b| b.sha256.clone()).collect(),
+            });
+            files.extend(
+                blobs
+                    .into_iter()
+                    .chain([list])
+                    .map(|b| (b.sha256.clone(), b)),
+            );
+        }
+        pictures.remember()?;
+        if !new.is_empty() {
+            // What was not changed since it was fetched is there already, and need not be here any more.
+            let here: Vec<Blob> = files.into_values().filter(|b| self.blobs.has(b)).collect();
+            self.server
+                .send(&here, &self.blobs, &hands.megabytes("Sending"))?;
+            let states = self.server.publish(&Publish {
+                tiles: new,
+                note: note.to_owned(),
+                keep,
+            })?;
+            for t in states {
+                let (known, manifest) = knowns
+                    .remove(&t.id)
+                    .context("the server published another tile")?;
+                self.keep_known(t.id, &known)?;
+                let until = self
+                    .list
+                    .tiles
+                    .get(&t.id)
+                    .and_then(|h| h.until)
+                    .filter(|_| keep);
+                self.list.tiles.insert(
+                    t.id,
+                    Held {
+                        version: t.version,
+                        manifest: Some(manifest),
+                        until,
+                    },
+                );
+                outcome.done.push((t.id, t.version));
+            }
+            self.write()?;
+        }
+        if !keep && !outcome.unchanged.is_empty() {
+            self.server.release(&outcome.unchanged)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Gives claims back. What was changed there goes back to the version of the server, and only with `discard`.
+    pub fn release(
+        &mut self,
+        places: &BTreeSet<Place>,
+        discard: bool,
+        hands: &Hands,
+    ) -> Result<()> {
+        self.look(hands.world)?;
+        let changed: BTreeSet<Place> = places
+            .intersection(&hands.world.read().touched)
+            .copied()
+            .collect();
+        if !changed.is_empty() && !discard {
+            let names: Vec<String> = changed.iter().map(Place::to_string).collect();
+            bail!(
+                "tile {} has changes that were not published. Publish them, or give `discard` to lose them",
+                names.join(", ")
+            );
+        }
+        let list: Vec<Place> = places.iter().copied().collect();
+        self.server.release(&list)?;
+        self.look(hands.world)?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        hands.world.write().touched.retain(|p| !changed.contains(p));
+        for p in &changed {
+            // As if it was never here.
+            self.list.tiles.remove(p);
+        }
+        let (there, empty): (BTreeSet<Place>, BTreeSet<Place>) = changed
+            .iter()
+            .partition(|p| self.state_of(**p).is_some_and(|t| t.manifest.is_some()));
+        self.clear(&empty, hands);
+        self.load(&there, hands)
+    }
+
+    /// Takes everything out of tiles that have no version yet.
+    fn clear(&self, places: &BTreeSet<Place>, hands: &Hands) {
+        if places.is_empty() {
+            return;
+        }
+        let mut world = hands.world.write();
+        let there = world
+            .objects
+            .values()
+            .filter(|o| places.contains(&tile::place_of(o)));
+        let gone = there.map(|o| (o.id, None)).collect();
+        world.commit(
+            SERVER,
+            "discarded",
+            crate::model::Draft {
+                objects: gone,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// Sends a map that `tile::store` divided, as the first version of all its tiles or the next one of those that differ.
+pub fn send_all(
+    folder: &Path,
+    access: Access,
+    note: &str,
+    say: &(dyn Fn(String) + Sync),
+) -> Result<Vec<(Place, u32)>> {
+    /// In one publication: the server takes no more.
+    const AT_ONCE: usize = 20;
+    let blobs = Blobs::at(folder.join("blobs"));
+    let tiles: BTreeMap<Place, Blob> = serde_json::from_slice(&fs::read(folder.join(LIST))?)?;
+    let server = Server::new(access);
+    let me = server.me()?;
+    let there: BTreeMap<Place, TileState> = server
+        .tiles()?
+        .tiles
+        .into_iter()
+        .map(|t| (t.id, t))
+        .collect();
+    let differs =
+        |(p, b): &(&Place, &Blob)| there.get(p).and_then(|t| t.manifest.as_ref()) != Some(*b);
+    let new: Vec<(&Place, &Blob)> = tiles.iter().filter(differs).collect();
+    say(format!(
+        "{}: {} of {} tiles are new or differ",
+        me.name,
+        new.len(),
+        tiles.len()
+    ));
+    let mut done = vec![];
+    for part in new.chunks(AT_ONCE) {
+        let places: Vec<Place> = part.iter().map(|(p, _)| **p).collect();
+        server.claim(&places, Some(note))?;
+        let (mut files, mut versions) = (BTreeMap::new(), vec![]);
+        for (place, list) in part {
+            let own = tile::read(&blobs, &list.sha256, **place)?.blobs();
+            versions.push(NewVersion {
+                tile: **place,
+                base: there.get(place).map_or(0, |t| t.version),
+                manifest: list.sha256.clone(),
+                blobs: own.iter().map(|b| b.sha256.clone()).collect(),
+            });
+            files.extend(
+                own.into_iter()
+                    .chain([(*list).clone()])
+                    .map(|b| (b.sha256.clone(), b)),
+            );
+        }
+        let files: Vec<Blob> = files.into_values().collect();
+        server.send(&files, &blobs, &|sent, all| {
+            say(format!(
+                "{} of {} tiles; now {} of {} MB",
+                done.len(),
+                new.len(),
+                sent >> 20,
+                all.div_ceil(1 << 20)
+            ))
+        })?;
+        let states = server.publish(&Publish {
+            tiles: versions,
+            note: note.to_owned(),
+            keep: false,
+        })?;
+        done.extend(states.iter().map(|t| (t.id, t.version)));
+    }
+    Ok(done)
+}

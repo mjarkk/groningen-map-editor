@@ -1994,7 +1994,7 @@ fn shape(s: &Session, a: ShapeArgs) -> Answer {
             materials,
             ..Default::default()
         };
-        let rev = w.commit(&a.agent, &a.why, draft).rev;
+        let rev = w.change(&a.agent, &a.why, draft)?.rev;
         let ops: Vec<Op> = a
             .place
             .iter()
@@ -2056,7 +2056,7 @@ fn cut(s: &Session, a: CutArgs) -> Answer {
         if plan.is_empty() {
             bail!("no triangles match; look at the place with `pick` for heights and materials");
         }
-        done = plan.commit(&mut world.write(), &a.agent, &a.why);
+        done = plan.commit(&mut world.write(), &a.agent, &a.why)?;
         if done.is_some() {
             break;
         }
@@ -2172,7 +2172,7 @@ fn materials(s: &Session, a: MaterialsArgs) -> Answer {
         materials: made,
         ..Default::default()
     };
-    let rev = w.commit(&a.agent, why, draft).rev;
+    let rev = w.change(&a.agent, why, draft)?.rev;
     drop(w);
     let mut out = vec![format!(
         "change {rev}: {} material(s): {}",

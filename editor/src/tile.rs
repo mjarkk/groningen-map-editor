@@ -572,14 +572,58 @@ fn loose_in(files: &LevelFiles, place: Place) -> Result<BTreeMap<String, Value>>
     Ok(parts)
 }
 
+/// The tiles in which a loose file is no longer the same.
+pub fn places_changed(
+    name: &Arc<str>,
+    before: Option<&Arc<LevelFile>>,
+    after: Option<&LevelFile>,
+) -> Result<BTreeSet<Place>> {
+    let parts = |f: Option<Arc<LevelFile>>| -> Result<BTreeMap<Place, Value>> {
+        let Some(f) = f else {
+            return Ok(BTreeMap::new());
+        };
+        let files = LevelFiles::from([(name.clone(), f)]);
+        let mut parts = BTreeMap::new();
+        for place in loose_places(&files)? {
+            parts.extend(loose_in(&files, place)?.into_values().map(|v| (place, v)));
+        }
+        Ok(parts)
+    };
+    let (a, b) = (
+        parts(before.cloned())?,
+        parts(after.map(|f| Arc::new(f.clone())))?,
+    );
+    let all: BTreeSet<Place> = a.keys().chain(b.keys()).copied().collect();
+    Ok(all.into_iter().filter(|p| a.get(p) != b.get(p)).collect())
+}
+
+/// Every tile that has a label or a parking place, and `base`.
+fn loose_places(files: &LevelFiles) -> Result<BTreeSet<Place>> {
+    let mut all = BTreeSet::from([Place::Base]);
+    let json = |name: &str| -> Result<Value> {
+        let file = files.get(name).map(|f| f.bytes()).transpose()?;
+        Ok(file
+            .map(|b| serde_json::from_slice(&b))
+            .transpose()?
+            .unwrap_or_default())
+    };
+    let labels = json(labels::FILE)?;
+    let labels = labels.as_array().into_iter().flatten();
+    let middles = labels
+        .filter_map(|l| serde_json::from_value::<Label>(l.clone()).ok())
+        .map(|l| l.middle());
+    all.extend(middles.map(|m| Place::At(Tile::at([m.x.into(), m.y.into()]))));
+    let parking = json(PARKING)?;
+    let spots = parking[SPOTS].as_array().into_iter().flatten();
+    let spots = spots.filter_map(|s| Some([s["pos"][0].as_f64()?, s["pos"][1].as_f64()?]));
+    all.extend(spots.map(|p| Place::At(Tile::at(p))));
+    Ok(all)
+}
+
 /// Every tile that the map has something in.
 pub fn places(w: &World) -> Result<BTreeSet<Place>> {
     let mut all: BTreeSet<Place> = w.objects.values().map(|o| place_of(o)).collect();
-    all.insert(Place::Base);
-    all.extend(labels::read(w)?.iter().map(|l| {
-        let m = l.middle();
-        Place::At(Tile::at([m.x.into(), m.y.into()]))
-    }));
+    all.extend(loose_places(&w.files)?);
     Ok(all)
 }
 
@@ -1360,6 +1404,26 @@ mod tests {
         let picture = fs::read(to.0.join("level/art/blue.dds")).unwrap();
         assert_eq!(picture, "blue".repeat(100).as_bytes());
         assert_eq!(store_all(&new, &to), tiles, "stored again it is the same");
+    }
+
+    #[test]
+    fn a_project_made_of_tiles_opens_again_with_all_of_it() {
+        use crate::store::{PackWriter, Project};
+        let (from, to) = (Folder::new("project-from"), Folder::new("project-to"));
+        let w = world(&from);
+        let tiles = store_all(&w, &from);
+        let mut new = World {
+            level: "l".into(),
+            ..Default::default()
+        };
+        load(&mut new, &to, &tiles, &from.blobs());
+        let pack = PackWriter::create(&to.0).unwrap();
+        Project::create(&to.0, "l", "l", pack, &new).unwrap();
+        let (_, again) = Project::open(&to.0).unwrap();
+        assert!(!w.files.is_empty());
+        assert_eq!(bare(&again), bare(&w));
+        assert!(crate::divide::lost(&w, &again).unwrap().is_empty());
+        assert!(crate::divide::differences(&w, &again).is_empty());
     }
 
     #[test]

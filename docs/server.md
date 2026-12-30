@@ -6,8 +6,6 @@ The map is divided into tiles. People claim tiles, change them on their own comp
 - **The server** (`server/`, Rust with a SQLite file; `web/` is its page) knows the people, the claims and which version of every tile is the current one. It
   gives out addresses that work for an hour: for downloads and uploads people talk to R2 itself.
 - Without R2 the server keeps the files in a folder and gives addresses of itself, signed in the same way. That is for tests and for trying it out.
-- **The mirror** (optional) is a public bucket at Hugging Face with the same files. Only the server writes there. A program downloads from the mirror first and
-  from R2 when that fails. It always checks the SHA-256, so it does not matter where a file came from.
 
 ## Tiles
 
@@ -39,7 +37,7 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 | `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?}]}`, newest first |
 | `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`. Claiming again what is yours renews it |
 | `POST /claims/release` `{"tiles": [ids]}` | `{"released": [ids]}`; own claims; an admin may end anybody's |
-| `POST /downloads` `{"blobs": [sha256]}` | `{"expires", "blobs": [{"sha256", "size", "url", "mirror"?}]}`; at most 200. Any role. 404 `not_found` with `"missing"` |
+| `POST /downloads` `{"blobs": [sha256]}` | `{"expires", "blobs": [{"sha256", "size", "url"}]}`; at most 200. Any role. 404 `not_found` with `"missing"` |
 | `POST /uploads` `{"blobs": [{"sha256", "size"}]}` | `{"expires", "present": [sha256], "blobs": [{"sha256", "url", "headers": {..}}]}`; at most 200, each at most 64 MiB. For who has a claim, or an admin. Send with `PUT` and exactly these headers |
 | `POST /publish` `{"tiles": [{"tile", "base", "manifest": sha256, "blobs": [sha256]}], "note", "keep"?}` | `{"tiles": [Tile]}`. `blobs` is all that the manifest needs. 409 `not_yours`, `outdated` (with `"tiles": [Tile]`) or `missing_blobs` (with `"missing"`). `keep: true` keeps the claims |
 | `POST /restore` `{"tile", "version"}` | `{"tile": Tile}`; admin; refused while another has the claim |

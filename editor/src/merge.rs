@@ -246,7 +246,7 @@ pub trait Plan {
     fn why(&self) -> String;
 
     /// None, changing nothing, when somebody changed what the plan counts on; then make a new plan.
-    fn commit(self, world: &mut World, by: &str, why: &str) -> Option<Self::Done>;
+    fn commit(self, world: &mut World, by: &str, why: &str) -> Result<Option<Self::Done>>;
 }
 
 pub struct LevelPlan {
@@ -567,7 +567,7 @@ impl Plan for LevelPlan {
         format!("merge of {}", self.from.display())
     }
 
-    fn commit(self, world: &mut World, by: &str, why: &str) -> Option<Merged> {
+    fn commit(self, world: &mut World, by: &str, why: &str) -> Result<Option<Merged>> {
         let still = self
             .used_shapes
             .iter()
@@ -585,7 +585,7 @@ impl Plan for LevelPlan {
                 .iter()
                 .all(|m| !world.materials.contains_key(m.name.as_str()));
         if !still {
-            return None;
+            return Ok(None);
         }
         let draft = Draft {
             objects: self
@@ -605,8 +605,8 @@ impl Plan for LevelPlan {
                 .collect(),
             files: vec![],
         };
-        let rev = world.commit(by, why, draft).rev;
-        Some(Merged { rev, ..self.report })
+        let rev = world.change(by, why, draft)?.rev;
+        Ok(Some(Merged { rev, ..self.report }))
     }
 }
 
@@ -738,7 +738,7 @@ mod tests {
         let incoming = read(from, project, &|_| {}).unwrap();
         let plan = plan(&world.frozen(), project, &incoming).unwrap();
         copy_files(project, plan.copies()).unwrap();
-        plan.commit(world, "a", "merge").unwrap()
+        plan.commit(world, "a", "merge").unwrap().unwrap()
     }
 
     #[test]
@@ -867,10 +867,10 @@ mod tests {
         };
         world.commit("b", "in between", draft);
         let rev = world.rev;
-        assert!(old.commit(&mut world, "a", "merge").is_none());
+        assert!(old.commit(&mut world, "a", "merge").unwrap().is_none());
         assert_eq!(world.rev, rev);
         let new = plan(&world.frozen(), &dir, &incoming).unwrap();
-        let done = new.commit(&mut world, "a", "merge").unwrap();
+        let done = new.commit(&mut world, "a", "merge").unwrap().unwrap();
         assert_eq!(done.shapes.renamed["art/slab.dae"], "art/slab_3.dae");
     }
 }

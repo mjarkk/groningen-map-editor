@@ -3,15 +3,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use editor::{
-    desktop, divide, level,
+    checkout, desktop, divide, level,
     library::{self, Library},
     mcp,
+    remote::Access,
     render::Role,
     sandbox,
     session::Session,
-    store::Project,
+    store::{PackWriter, Project},
     stream, tile, ui,
 };
 
@@ -27,6 +28,9 @@ Without a command, asks which project to open; its window starts the MCP servers
   store <project> <folder> <outlines>      divide a whole map into tiles and store them in a new folder, for the first time
                                            that it goes to the server. The project stays as it is. <outlines> holds the
                                            buildings as GeoJSON (*pand.geojson, RD New), so that no house is cut
+  unpack <folder> <project folder>         make a project of all tiles in a folder of `store`, to look at
+  send <folder> <server>                   send a folder of `store` to the server, as the first version of its tiles or the next
+                                           one of those that differ. The token of an admin is read from GME_TOKEN
   serve <project> [port]                   MCP servers without a window; does not save by itself on exit.
                                            Stops after half an hour without requests, or 5 minutes when
                                            the program that started it is gone
@@ -123,6 +127,7 @@ fn store(project: &Path, folder: &Path, outlines: &Path, start: Instant) -> Resu
     let again = again?;
     say("read back".into());
     let mut wrong = divide::differences(&before, &again);
+    wrong.extend(divide::lost(&world, &again)?);
     if again.objects.len() != world.objects.len() {
         let (a, b) = (world.objects.len(), again.objects.len());
         wrong.push(format!("{a} objects were stored and {b} came back"));
@@ -177,6 +182,25 @@ fn run(args: &[&str]) -> Result<()> {
         ["store", project, folder, outlines] => {
             let dir = project_dir(&Library::standard(), project)?;
             store(&dir, Path::new(folder), Path::new(outlines), start)?;
+        }
+        ["unpack", folder, project] => {
+            let dir = Path::new(project);
+            if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
+                return Err(anyhow!("{project} is not empty"));
+            }
+            std::fs::create_dir_all(dir.join("level"))?;
+            let world = tile::open_all(Path::new(folder), "groningen", dir)?;
+            let pack = PackWriter::create(dir)?;
+            Project::create(dir, "Groningen", &world.level, pack, &world)?;
+            let took = start.elapsed().as_secs_f32();
+            println!("{} objects in {took:.1} s", world.objects.len());
+        }
+        ["send", folder, server] => {
+            let token = std::env::var("GME_TOKEN").context("GME_TOKEN is not set")?;
+            let say = |s: String| println!("{:5.1} s  {s}", start.elapsed().as_secs_f32());
+            let access = Access::new(server, &token)?;
+            let done = checkout::send_all(Path::new(folder), access, "First version", &say)?;
+            say(format!("{} tiles have a new version", done.len()));
         }
         ["serve", project, rest @ ..] => {
             let session = Session::start(Role::Server)?;

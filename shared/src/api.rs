@@ -207,9 +207,6 @@ pub struct Download {
     pub sha256: Sha,
     pub size: u64,
     pub url: String,
-    /// Where the same file is public. Try this first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mirror: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

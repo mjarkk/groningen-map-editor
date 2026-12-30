@@ -2,6 +2,8 @@ pub mod assemble;
 pub mod backup;
 pub mod build;
 pub mod check;
+pub mod checkout;
+pub mod claims;
 pub mod dae;
 pub mod desktop;
 pub mod differ;

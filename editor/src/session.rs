@@ -1018,7 +1018,7 @@ impl Session {
             files,
             ..Default::default()
         };
-        Ok((world.commit(by, why, draft).rev, names))
+        Ok((world.change(by, why, draft)?.rev, names))
     }
 
     /// `prepare` does the long work and gives what makes a plan of it, again when others changed something meanwhile. None of
@@ -1050,7 +1050,7 @@ impl Session {
                     bail!("another project was opened meanwhile; nothing was added");
                 }
                 let why = plan.why();
-                let done = plan.commit(&mut world.write(), by, &why);
+                let done = plan.commit(&mut world.write(), by, &why)?;
                 if let Some(done) = done {
                     let took = start.elapsed().as_secs_f32();
                     self.say(format!("Done in {took:.1} s: {why}"));

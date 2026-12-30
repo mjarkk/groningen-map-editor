@@ -15,6 +15,8 @@ use memmap2::Mmap;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
+use shared::grid::Place;
+
 use crate::files::{self, LevelFile, LevelFiles};
 use crate::model::{
     Change, Draft, Geometry, Material, Object, PackPos, Part, Shape, UNDO_GB, Vertex, World, now,
@@ -428,6 +430,7 @@ pub struct Snapshot {
     level: String,
     rev: u64,
     next_id: u64,
+    touched: BTreeSet<Place>,
 }
 
 impl Snapshot {
@@ -441,6 +444,7 @@ impl Snapshot {
             level: w.level.clone(),
             rev: w.rev,
             next_id: w.next_id,
+            touched: w.touched.clone(),
         }
     }
 }
@@ -474,7 +478,8 @@ impl Project {
             pack_len: len,
             saved_rev: 0,
             segment_size: SEGMENT,
-            on_disk: world.files.clone(),
+            // Writes those of the world, and leaves what an import put in the folder: that is read when it opens.
+            on_disk: LevelFiles::new(),
         };
         project.save(Snapshot::of(world))?;
         Ok(project)
@@ -502,9 +507,17 @@ impl Project {
             }
             _ => postcard::take_from_bytes(&bytes)?,
         };
+        // Behind the files.
+        let mut touched: BTreeSet<Place> = BTreeSet::new();
         let files: Option<FileRecords> = match rest.is_empty() {
             true => None,
-            false => Some(postcard::from_bytes(rest)?),
+            false => {
+                let (files, rest) = postcard::take_from_bytes(rest)?;
+                if !rest.is_empty() {
+                    touched = postcard::from_bytes(rest)?;
+                }
+                Some(files)
+            }
         };
         drop(bytes);
         let mut file_changes = HashMap::new();
@@ -566,6 +579,7 @@ impl Project {
             level: settings.level.clone(),
             rev: state.rev,
             next_id: state.next_id,
+            touched,
             files: on_disk.clone(),
             shapes: shapes[..state.placed as usize]
                 .iter()
@@ -789,6 +803,7 @@ impl Project {
         };
         let mut bytes = postcard::to_stdvec(&state)?;
         bytes.extend(postcard::to_stdvec(&FileRecords::of(&snap.history))?);
+        bytes.extend(postcard::to_stdvec(&snap.touched)?);
         // The length in front of the packed bytes is 32 bits; more would leave a project that no longer opens.
         if u32::try_from(bytes.len()).is_err() {
             bail!("the project has grown past 4 GB and was not saved");

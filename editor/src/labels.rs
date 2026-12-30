@@ -430,7 +430,7 @@ pub fn change(world: &RwLock<World>, by: &str, set: &[Set], remove: &[String]) -
         ..Default::default()
     };
     Ok(Changed {
-        rev: w.commit(by, &why, draft).rev,
+        rev: w.change(by, &why, draft)?.rev,
         set: made,
         removed,
     })

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -547,6 +547,10 @@ pub struct World {
     pub next_id: u64,
     /// Geometry that only undo still needs may take this many bytes; [`UNDO_GB`] when not set.
     pub undo_bytes: Option<u64>,
+    /// The tiles in which people and agents may change something; None for a map that is not divided.
+    pub open: Option<BTreeSet<Place>>,
+    /// Those that they changed since the tile was fetched or published.
+    pub touched: BTreeSet<Place>,
 }
 
 /// How much old geometry a project keeps for undo, unless `undo_gb` in its project.json says otherwise.
@@ -576,9 +580,12 @@ impl World {
             rev: self.rev,
             next_id: self.next_id,
             undo_bytes: self.undo_bytes,
+            open: self.open.clone(),
+            touched: self.touched.clone(),
         }
     }
 
+    /// What the program itself does. People and agents go through `change`, which looks whether they may.
     pub fn commit(&mut self, by: &str, why: &str, draft: Draft) -> Arc<Change> {
         self.rev += 1;
         let (rev, at) = (self.rev, now());
@@ -769,6 +776,7 @@ impl World {
                 last.rev
             );
         }
+        self.may_undo(&change)?;
         self.rev += 1;
         for (id, before, _) in &change.objects {
             match before {
