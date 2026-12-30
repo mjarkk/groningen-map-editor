@@ -9,6 +9,7 @@ use glam::Vec3;
 use shared::grid::{Place, Tile};
 
 use crate::files::LevelFile;
+use crate::ground;
 use crate::model::{Change, Draft, Material, Object, Shape, World};
 use crate::tile::{harmless, harmless_material, place_of, places_changed};
 
@@ -170,6 +171,10 @@ impl World {
             if !same {
                 harmless(place_of(o), &o.class, &o.name, &o.fields())?;
             }
+        }
+        let shapes = touch.objects.iter().filter_map(|(_, o)| (*o)?.shape.as_ref()).chain(touch.shapes.iter().copied());
+        if let Some(name) = shapes.into_iter().find(|s| s.starts_with(ground::FOLDER)) {
+            bail!("{name} is automatic ground, which only lies in empty tiles. Make ground of your own with the tool `shape`");
         }
         for (name, m) in &touch.new_materials {
             harmless_material(name, &serde_json::from_str(&m.json)?)?;
@@ -423,6 +428,18 @@ mod tests {
         let odd = Material::parse("odd", &json!({"class": "Prefab"})).unwrap();
         let odd = Draft { materials: vec![("odd".into(), Some(odd))], ..Default::default() };
         assert!(w.change("me", "", odd).is_err());
+    }
+
+    #[test]
+    fn automatic_ground_is_no_model_to_place() {
+        let mut w = world();
+        let name = format!("{}16990-10641.dae", ground::FOLDER);
+        w.commit(SERVER, "", Draft { shapes: vec![(name.as_str().into(), Some(shape(&name, 1.0)))], ..Default::default() });
+        let copy = Object { shape: Some(name.as_str().into()), ..lamp(1.0) };
+        let said = w.change("me", "", objects(vec![(9, Some(copy))])).err().unwrap().to_string();
+        assert!(said.contains("automatic ground"), "{said}");
+        let made = Draft { shapes: vec![(name.as_str().into(), Some(shape(&name, 2.0)))], ..Default::default() };
+        assert!(w.change("me", "", made).is_err());
     }
 
     #[test]

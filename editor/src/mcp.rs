@@ -37,6 +37,7 @@ use crate::differ;
 use crate::edit::{self, CutArea, Filter, Op, describe, fits, free_shape_name};
 use crate::feedback;
 use crate::geom::{Caster, Hit};
+use crate::ground;
 use crate::labels;
 use crate::limits::SLOTS;
 use crate::merge::Merged;
@@ -793,6 +794,16 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         TilesDo::Claim => {
             s.claim(named()?, a.note.as_deref())?;
             let mut said = "claimed; you can change these tiles now".to_owned();
+            let all = s.online.overview();
+            let empty = list.iter().filter_map(|p| p.tile()).filter(|t| all.tiles.get(&Place::At(*t)).is_none_or(|t| t.version == 0 && !t.touched));
+            for tile in empty {
+                said += &format!(
+                    ". {tile} is empty: the automatic ground is gone from it, and you make its ground yourself, up to all its borders. Its corners are {:?}; the \
+                     automatic ground beside it lies at z = {}",
+                    tile.outline(),
+                    ground::HEIGHT
+                );
+            }
             // The claim counts, also when this cannot be asked.
             s.look_at_feedback().ok();
             let query = feedback::Query { tiles: Some(list.iter().copied().collect()), ..Default::default() };

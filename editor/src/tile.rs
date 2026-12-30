@@ -18,6 +18,7 @@ use shared::api::{Blob, LARGEST_BLOB, Sha};
 use shared::grid::{Place, Tile};
 
 use crate::files::{LevelFile, LevelFiles};
+use crate::ground;
 use crate::labels::{self, Label};
 use crate::level::{files_in, relative, stem};
 use crate::model::{Draft, Material, Object, Part, Shape, Vertex, World};
@@ -125,6 +126,36 @@ impl Manifest {
             size,
         };
         all.into_iter().map(blob).collect()
+    }
+
+    pub fn store(&self, blobs: &Blobs) -> Result<Blob> {
+        blobs.put(&zstd::encode_all(&serde_json::to_vec(self)?[..], LEVEL)?)
+    }
+
+    /// Adds objects with their models. The materials of those and their pictures come from another tile, which has them.
+    pub fn add(&mut self, new: &[(Object, Arc<Shape>)], from: &Self, blobs: &Blobs) -> Result<()> {
+        let shapes: Vec<&Arc<Shape>> = new.iter().map(|(_, s)| s).collect();
+        let (packs, models) = pack(&shapes, false, blobs)?;
+        self.packs.extend(packs);
+        self.shapes.extend(shapes.iter().map(|s| s.name.clone()).zip(models));
+        for (o, _) in new {
+            self.objects.push(item(o)?);
+        }
+        for name in shapes.iter().flat_map(|s| s.materials()) {
+            let (name, material) = from.materials.get_key_value(name).with_context(|| format!("the material {name} is missing"))?;
+            if self.materials.get(name).is_some_and(|m| m != material) {
+                bail!("tile {} has another material with the name {name}", self.tile);
+            }
+            self.materials.insert(name.clone(), material.clone());
+            let text = material.to_string();
+            for (path, stored) in from.files.iter().filter(|(path, _)| text.contains(stem(path))) {
+                if self.files.get(path).is_some_and(|f| f != stored) {
+                    bail!("tile {} has another picture with the name {path}", self.tile);
+                }
+                self.files.insert(path.clone(), stored.clone());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -697,8 +728,7 @@ pub fn write(
         files: files.collect::<Result<_>>()?,
         loose: loose_parts(&w.files)?.remove(&place).unwrap_or_default(),
     };
-    let bytes = zstd::encode_all(&serde_json::to_vec(&manifest)?[..], LEVEL)?;
-    Ok((blobs.put(&bytes)?, manifest))
+    Ok((manifest.store(blobs)?, manifest))
 }
 
 /// What a tile may hold. BeamNG runs what some other objects carry: it pastes the `luaFunction` of a BeamNGTrigger into Lua, for one.
@@ -770,6 +800,9 @@ pub fn read(blobs: &Blobs, sha: &Sha, place: Place) -> Result<Manifest> {
         bail!("tile {place} has a file {f:?}, which is not a picture of the level");
     }
     for (name, model) in &m.shapes {
+        if name.starts_with(ground::FOLDER) {
+            bail!("tile {place} has the model {name}, but automatic ground belongs to no tile");
+        }
         if !m.packs.contains_key(&model.blob) {
             bail!("the model {name} of tile {place} is in no pack");
         }

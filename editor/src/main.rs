@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use editor::{
-    checkout, desktop, divide, level,
+    checkout, desktop, divide, hand_out, level,
     library,
     mcp,
-    remote::Access,
+    online,
+    remote::{Access, Server},
     render::Role,
     sandbox,
     session::Session,
@@ -36,6 +37,9 @@ Without a command it opens its window, which starts the MCP server for agents.
   unpack <folder> <project folder>         make a project of all tiles in a folder of `store`, to look at
   send <folder>                            send a folder of `store` to the server, as the first version of its tiles or the next
                                            one of those that differ. The token of an admin is read from GME_TOKEN
+  hand-out-ground                          give every tile its part of the ground in `base`, in a new version of that tile, and take it out of
+                                           `base`. Leaves out tiles that somebody has claimed; do it again for those. The token of an
+                                           admin is read from GME_TOKEN
   serve <project>|map [port]               the MCP server without a window; does not save by itself on exit. `map` is the one that the
                                            window opens; the first time GME_TOKEN gives the token for it.
                                            Stops after half an hour without requests, or 5 minutes when
@@ -218,6 +222,18 @@ fn run(args: &[&str]) -> Result<()> {
             let access = Access::new(&library::server(), &token)?;
             let done = checkout::send_all(Path::new(folder), access, "First version", &say)?;
             say(format!("{} tiles have a new version", done.len()));
+        }
+        ["hand-out-ground"] => {
+            let token = std::env::var("GME_TOKEN").context("GME_TOKEN is not set")?;
+            let library = library::Library::standard();
+            let dir = std::env::temp_dir();
+            let say = |s: String| println!("{:5.1} s  {s}", start.elapsed().as_secs_f32());
+            let server = Server::new(Access::new(&library::server(), &token)?);
+            let done = hand_out::hand_out(&server, &library.blobs(), &dir, &say)?;
+            say(format!("{} tiles have a new version with their own ground", done.tiles.len()));
+            if !done.left.is_empty() {
+                say(format!("The ground of these is still in base, because somebody has them claimed: {}", online::names(&done.left)));
+            }
         }
         ["serve", project, rest @ ..] => {
             let session = Session::start(Role::Server)?;

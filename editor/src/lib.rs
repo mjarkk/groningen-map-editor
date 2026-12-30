@@ -13,6 +13,8 @@ pub mod feedback;
 pub mod files;
 pub mod follow;
 pub mod geom;
+pub mod ground;
+pub mod hand_out;
 pub mod join;
 pub mod labels;
 pub mod level;

@@ -441,7 +441,7 @@ fn sort_out(
 }
 
 /// Points of a model that stands in one place are counted from the corner of its tile, on a grid.
-fn settle(mesh: &mut Mesh, xf: &DAffine3, origin: DVec3) {
+pub(crate) fn settle(mesh: &mut Mesh, xf: &DAffine3, origin: DVec3) {
     for v in mesh.triangles.values_mut().flatten().flatten() {
         let world = xf.transform_point3(Vec3::from(v.pos).as_dvec3());
         v.pos = (((world - origin) * POINTS).round() / POINTS)
@@ -494,8 +494,7 @@ struct Pieces {
 }
 
 fn divide_model(o: &Object, s: &Shape, buildings: &Buildings) -> Vec<(Object, Option<Shape>)> {
-    let xf = transform(o);
-    let (min, max) = box_of(s, &xf);
+    let (min, max) = box_of(s, &transform(o));
     if (max - min).truncate().max_element() > WIDEST {
         return vec![(
             Object {
@@ -505,6 +504,13 @@ fn divide_model(o: &Object, s: &Shape, buildings: &Buildings) -> Vec<(Object, Op
             None,
         )];
     }
+    cut_model(o, s, buildings)
+}
+
+/// The pieces of a model, each with its tile. One that needs no other points comes without a shape.
+pub(crate) fn cut_model(o: &Object, s: &Shape, buildings: &Buildings) -> Vec<(Object, Option<Shape>)> {
+    let xf = transform(o);
+    let (min, max) = box_of(s, &xf);
     let (low, high) = (min.truncate(), max.truncate());
     let tiles = candidates(low, high);
     // Points in coordinates of the world lose digits far from the middle of the map.
@@ -736,7 +742,8 @@ pub fn divide(w: &World, dir: &Path, buildings: &Buildings) -> Result<(World, Di
         *uses.entry(name).or_default() += 1;
     }
     let scratch = Mutex::new((Scratch::create(dir)?, 0usize));
-    let objects: Vec<&Arc<Object>> = w.objects.values().collect();
+    // Automatic ground is of no tile: every program lays its own.
+    let objects: Vec<&Arc<Object>> = w.objects.values().filter(|o| !crate::ground::is_automatic(o)).collect();
     // One after another in groups, so that only the points of one group are in memory.
     let mut done: Vec<Pieces> = vec![];
     let mut order: HashMap<Arc<str>, usize> = HashMap::new();

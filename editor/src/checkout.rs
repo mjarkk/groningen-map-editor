@@ -14,6 +14,7 @@ use shared::api::{Blob, MOST_CLAIMS, NewVersion, Publish, Sha, TileState, Tiles}
 use shared::grid::Place;
 
 use crate::claims::SERVER;
+use crate::ground;
 use crate::model::{World, now};
 use crate::online::names;
 use crate::remote::{Access, Server};
@@ -232,6 +233,7 @@ impl Checkout {
         // Only when it differs: this holds up everybody who looks.
         if world.read().open != open {
             world.write().open = open;
+            self.lay_ground(world);
             moved = true;
         }
         if moved { self.write() } else { Ok(()) }
@@ -257,7 +259,17 @@ impl Checkout {
             self.list.tiles.entry(p).or_default().until = Some(until);
         }
         world.write().open = Some(self.claimed());
+        self.lay_ground(world);
         self.write()
+    }
+
+    /// Brings the automatic ground up to date with which tiles there are, and which are open.
+    fn lay_ground(&self, world: &RwLock<World>) {
+        // Without the server it stays as it was.
+        let Some(seen) = &self.seen else { return };
+        let made = seen.tiles.iter().filter(|t| t.version > 0).filter_map(|t| t.id.tile()).collect();
+        let here = self.list.tiles.iter().filter(|(_, h)| h.version > 0).map(|(p, _)| *p).collect();
+        ground::lay(world, &made, &here);
     }
 
     /// Those that have a newer version on the server than here.

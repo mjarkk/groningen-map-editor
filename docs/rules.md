@@ -10,6 +10,15 @@ you do anything.
 - A label is not a note about work, such as "being built" or "finished". The `note` of a claim and of a new version of a tile is for that.
 - The map has older labels that break these rules. Use them to find a place, but not as an example.
 
+## Ground
+
+Every tile has its own ground. Who works in a tile makes it and repairs it; there is nothing below it that fills the holes.
+
+- An empty tile near one that was made shows flat grass by itself, at z = 0.97. It goes when you claim the tile: from then on you make the ground, also when you only came for one
+  house.
+- Make it before you publish, for the whole tile up to its borders, also where you build nothing yet. `tiles` gives the corners when you claim.
+- At a border it meets the ground of the tile beside it, in height as well: `heights` along a line across the border shows a step or a hole.
+
 ## Feedback
 
 What is wrong or missing at a place, but is not repaired right now, goes in feedback: the tool `feedback`, or the button in the window. It can be left anywhere, also in

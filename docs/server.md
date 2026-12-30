@@ -13,7 +13,11 @@ A tile is one square of the web map grid ("slippy map") at zoom 15, about 734 x 
 the map is RD New (EPSG:28992) minus [235940, 581920], x east, y north, metres; `shared/src/grid.rs` has the formula. The outline of a tile is the straight line between its four corners in that frame, each
 rounded to a millimetre, so that neighbours share their edge exactly.
 
-`base` is one more tile, without a place: sky, sun, settings of the level and what is wider than tiles. Only admins claim it.
+`base` is one more tile, without a place: sky, sun and settings of the level. Only admins claim it.
+
+Every tile has its own ground. Empty ones up to 5 tiles from one that has a version, also slantwise, show **automatic ground**: flat grass that every editor lays itself, and that is in
+no version of any tile. A field `automaticGround` of a group in `base` names its material; without that field there is none. It lies in tiles of which no version is in that copy of
+the map, and goes when the person claims the tile there. For the others it stays until the first version of the tile comes in.
 
 ## Rules
 
@@ -30,7 +34,7 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 - The editor gets a new version by itself of tiles that it has, also while it runs: when `changed` of `/presence` is another number it asks for `/tiles`. Not of tiles that
   this person has claimed or changed.
 - All versions are kept. Restoring makes a new version that points to old content.
-- A tile without a version has version 0 and no manifest: ground to be made. Which tiles may be claimed is fixed in `shared/src/province.rs`: all that the province of
+- A tile without a version has version 0 and no manifest: nothing was made there yet. Which tiles may be claimed is fixed in `shared/src/province.rs`: all that the province of
   Groningen touches, and those that have a version.
 
 ## API
