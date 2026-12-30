@@ -36,10 +36,10 @@ an error on their Config page instead.
    cd packages
    ls groningen-map-editor-0.2.0-{linux-x86_64,windows-x86_64,macos-aarch64}.zip
    shasum -a 256 groningen-map-editor-0.2.0-*.zip > SHA256SUMS
-   gh release create v0.2.0 --draft --target "$(git rev-parse HEAD)" --title 0.2.0 --generate-notes groningen-map-editor-0.2.0-*.zip SHA256SUMS
+   gh release create v0.2.0 --target <commit> --title 0.2.0 --generate-notes groningen-map-editor-0.2.0-*.zip SHA256SUMS
    ```
 
-6. A draft is seen by nobody else, and has no tag yet. Publish it only when the user says so: `gh release edit v0.2.0 --draft=false`.
+   This publishes it at once. Nobody sees it before all files are there: `gh` makes a draft first, by itself.
 
 Never replace a package of a published release: make a new version.
 

@@ -43,8 +43,8 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 
 ## Releases
 
-Made by hand from the user's Mac: that builds for Apple silicon, the builder on komputer for Linux and Windows on x86_64. docs/release.md has the steps. Never publish a release or make
-a tag unless the user asks; make a draft first.
+Made by hand from the user's Mac: that builds for Apple silicon, the builder on komputer for Linux and Windows on x86_64. docs/release.md has the steps, and
+the skill `do-release` (`.claude/skills/do-release`) follows them. Never publish a release or make a tag unless the user asks; when they do, publish it directly.
 
 - A build gets its version from `GME_VERSION` in the environment, or else from `.cargo/config.toml`. So a build from source updates itself too, once there is a release with a
   higher version than the one in that file.
