@@ -48,6 +48,7 @@ const NOTICE: Duration = Duration::from_secs(8);
 const SPED: Duration = Duration::from_millis(1500);
 /// An agent that did something so lately is at work: going back asks first.
 const AT_WORK: Duration = Duration::from_secs(120);
+pub(crate) const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" };
 
 #[cfg(target_os = "macos")]
 actions!(groningen_map_editor, [Quit]);
@@ -1586,7 +1587,7 @@ impl Editor {
                 .small()
                 .primary()
                 .label("Save")
-                .tooltip("Ctrl+S")
+                .tooltip(SAVE_KEYS)
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
                 .into_any_element()
         } else {
@@ -2020,7 +2021,9 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus.is_focused(window) {
+        // macOS does not tell that a key was let go while Cmd is held or another program is in front.
+        let unheard = window.modifiers().platform || !window.is_window_active();
+        if unheard || !self.focus.is_focused(window) {
             self.keys.clear();
         }
         self.follow_project();
