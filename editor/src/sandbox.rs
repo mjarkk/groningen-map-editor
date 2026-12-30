@@ -4,18 +4,19 @@
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{ChildStdin, ChildStdout, Command, Stdio},
     rc::Rc,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{Arc, mpsc::{self, RecvTimeoutError}},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::system::{self, Leash};
 use crate::build::{self, LONGEST_SCRIPT, MOST_DRAWN, Mesh, TOO_LONG, Triangle};
 
 /// Argument with which the program starts as the one that runs a script.
@@ -49,26 +50,6 @@ pub fn myself() -> Result<PathBuf> {
     }
 }
 
-/// Keeps the process from taking the computer with it.
-fn limit() -> std::io::Result<()> {
-    let set = |what, most| {
-        let limit = libc::rlimit {
-            rlim_cur: most,
-            rlim_max: most,
-        };
-        // macOS refuses some of these; then only the time limit holds.
-        unsafe { libc::setrlimit(what, &limit) };
-    };
-    set(libc::RLIMIT_AS, MOST_MEMORY);
-    set(libc::RLIMIT_CPU, 2 * LONGEST_SCRIPT.as_secs());
-    set(libc::RLIMIT_CORE, 0);
-    #[cfg(target_os = "linux")]
-    unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-    }
-    Ok(())
-}
-
 /// Draws the script in a process of its own, which `program` is started as. `ground` is asked here.
 pub fn draw(
     program: &Path,
@@ -83,9 +64,14 @@ pub fn draw(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // Only system calls, which may be made between fork and exec.
-    unsafe { command.pre_exec(limit) };
-    let mut child = command.spawn().context("cannot start the script")?;
+    let seconds = 2 * LONGEST_SCRIPT.as_secs();
+    let mut child = system::confined(&mut command, MOST_MEMORY, seconds)
+        .spawn()
+        .context("cannot start the script")?;
+    // It does nothing yet: its script comes later.
+    let _leash = Leash::on(&child, MOST_MEMORY).inspect_err(|_| {
+        child.kill().ok();
+    })?;
     let stdin = child.stdin.take().context("no pipe to the script")?;
     let stdout = child.stdout.take().context("no pipe from the script")?;
     let job = Job {
@@ -94,23 +80,23 @@ pub fn draw(
         origin: origin.into(),
     };
     let (done, waits) = mpsc::channel::<()>();
-    let pid = child.id() as libc::pid_t;
+    let child = Arc::new(Mutex::new(child));
+    let watched = child.clone();
     let watch = std::thread::spawn(move || {
         let late = waits.recv_timeout(LONGEST_SCRIPT + Duration::from_secs(2))
             == Err(RecvTimeoutError::Timeout);
         if late {
-            // Not yet waited for, so the number is still this child's.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            watched.lock().kill().ok();
         }
         late
     });
     let drawn = listen(&job, stdin, BufReader::new(stdout), ground);
     if drawn.is_err() {
-        child.kill().ok();
+        child.lock().kill().ok();
     }
     drop(done);
     let late = watch.join().unwrap_or(false);
-    child.wait()?;
+    child.lock().wait()?;
     match drawn {
         _ if late => bail!(TOO_LONG),
         Ok(Ok(mesh)) => Ok(mesh),

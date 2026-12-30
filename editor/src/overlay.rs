@@ -4,6 +4,7 @@ use glam::Vec3;
 
 use crate::labels::{Label, Place};
 use crate::model::{World, now};
+use crate::online::{Overview, color_of};
 use crate::render::{Camera, Flat, Line, Picture, View};
 use crate::session::Agent;
 
@@ -163,6 +164,69 @@ pub fn fresh_edits(world: &World, agents: &[Agent], seconds: u64, lines: &mut Ve
             }
         }
     }
+}
+
+/// Of tiles that nobody claimed.
+const FREE: [f32; 3] = [0.75, 0.78, 0.82];
+
+/// Borders of the tiles, in the colour of who claimed them.
+pub fn tiles(all: &Overview, camera: &Camera, lines: &mut Vec<Line>) {
+    /// The ground of the city lies between these, so that a border shows on hills and in front of houses too.
+    const HEIGHTS: [f32; 2] = [2.0, 15.0];
+    const FAR: f32 = 1500.0;
+    let from_above = camera.flat.is_some();
+    let mut order: Vec<_> = all.tiles.iter().filter_map(|(p, t)| Some((p.tile()?, t))).collect();
+    // The borders of claimed tiles go over those of their neighbours.
+    order.sort_by_key(|(_, t)| t.claim.as_ref().map(|c| all.is_mine(c)));
+    for (tile, t) in order {
+        let corners = tile.outline().map(|[x, y]| Vec3::new(x as f32, y as f32, 0.0));
+        let away = (corners[0] + corners[2]) / 2.0 - camera.eye.with_z(0.0);
+        if !from_above && away.length() > FAR {
+            continue;
+        }
+        let ([r, g, b], alpha, pixels) = match &t.claim {
+            Some(c) => (color_of(&c.by), 1.0, if all.is_mine(c) { 5.0 } else { 4.0 }),
+            None => (FREE, 0.45, 1.5),
+        };
+        let color = [r, g, b, alpha];
+        for i in 0..4 {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            for z in HEIGHTS.into_iter().take(if from_above { 1 } else { 2 }) {
+                lines.push(line(a.with_z(z), b.with_z(z), color, pixels));
+            }
+            if !from_above {
+                lines.push(line(a.with_z(HEIGHTS[0]), a.with_z(HEIGHTS[1]), color, pixels));
+            }
+        }
+    }
+}
+
+/// Names of the tiles in a view from above, and who claimed them, as (text, colour, x, y): at the top left of what is in view of each.
+pub fn tile_names(all: &Overview, camera: &Camera, (width, height): (f32, f32)) -> Vec<(String, [f32; 3], f32, f32)> {
+    if camera.flat.is_none() {
+        return vec![];
+    }
+    let named = all.tiles.iter().filter_map(|(p, t)| {
+        let tile = p.tile()?;
+        let [_, se, _, nw] = tile.outline();
+        let on = |p: [f64; 2]| camera.project(Vec3::new(p[0] as f32, p[1] as f32, 0.0), width, height);
+        let ((left, top, _), (right, bottom, _)) = (on(nw)?, on(se)?);
+        let (left, top) = (left.max(0.0) + 8.0, top.max(0.0) + 8.0);
+        // Only what fits. Names of free tiles need more room, or from far away there is nothing but names.
+        let room = right.min(width) - left - if t.claim.is_none() { 60.0 } else { 0.0 };
+        if bottom.min(height) - top < 30.0 {
+            return None;
+        }
+        let by = t.claim.as_ref().map(|c| c.by.as_str());
+        let fits = |text: &str| text.chars().count() as f32 * 7.0 + 24.0 < room;
+        let mut texts = match by {
+            Some(by) => vec![format!("{tile} · {by}"), by.to_owned()],
+            None => vec![tile.to_string()],
+        }
+        .into_iter();
+        Some((texts.find(|t| fits(t))?, by.map_or(FREE, color_of), left, top))
+    });
+    named.collect()
 }
 
 pub const LABEL: [f32; 3] = [1.0, 0.55, 0.05];

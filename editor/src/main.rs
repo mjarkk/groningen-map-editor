@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+// Without this Windows opens a terminal beside the window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,20 +9,20 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use editor::{
     checkout, desktop, divide, level,
-    library::{self, Library},
+    library,
     mcp,
     remote::Access,
     render::Role,
     sandbox,
     session::Session,
     store::{PackWriter, Project},
-    stream, tile, ui,
+    stream, system, tile, ui,
 };
 
 const USAGE: &str = "\
 Usage: groningen-map-editor [command]
 
-Without a command, asks which project to open; its window starts the MCP servers for agents. Projects are made there.
+Without a command it opens its window, which starts the MCP server for agents.
   --install                                add the app to the application menu, or update it
   export <project> <level folder> [--all-at-once]
                                            write the BeamNG level; a map too large to load at once loads by
@@ -29,16 +32,21 @@ Without a command, asks which project to open; its window starts the MCP servers
                                            that it goes to the server. The project stays as it is. <outlines> holds the
                                            buildings as GeoJSON (*pand.geojson, RD New), so that no house is cut
   unpack <folder> <project folder>         make a project of all tiles in a folder of `store`, to look at
-  send <folder> <server>                   send a folder of `store` to the server, as the first version of its tiles or the next
+  send <folder>                            send a folder of `store` to the server, as the first version of its tiles or the next
                                            one of those that differ. The token of an admin is read from GME_TOKEN
-  serve <project> [port]                   MCP servers without a window; does not save by itself on exit.
+  serve <project>|map [port]               the MCP server without a window; does not save by itself on exit. `map` is the one that the
+                                           window opens; the first time GME_TOKEN gives the token for it.
                                            Stops after half an hour without requests, or 5 minutes when
                                            the program that started it is gone
 
-<project> is the name of a project, or a project folder. AGENTIC_VIDEO_MB in the environment limits the video memory, AGENTIC_PORT sets the port of the window; both for tests.";
+<project> is a project folder, of this program or of Agentic BeamNG Maps. For tests: AGENTIC_VIDEO_MB limits the video memory, AGENTIC_PORT sets the port of
+the window and GME_SERVER the address of the server.";
 
 fn main() -> ExitCode {
     editor::memory::limit_pools();
+    system::look_for_terminal();
+    #[cfg(windows)]
+    system::wait_for_the_one_before();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -57,43 +65,32 @@ fn guarded(work: impl FnOnce() -> Result<()>) -> Result<()> {
 
 /// Runs until the window is closed. A second copy ends here, before GPUI or the renderer touch the graphics card.
 fn window(session: &Arc<Session>) -> Result<()> {
-    // Projects of an earlier version move to where this one keeps them.
-    for said in session.library.migrate(&library::old_registry()) {
-        desktop::tell(&said);
-        session.say(said);
-    }
     let _only = session.library.only_window()?;
-    let reopen = session.library.take_reopen();
     if !session.ended() {
-        ui::run(session.clone(), reopen);
+        ui::run(session.clone());
     }
     Ok(())
-}
-
-/// A project folder, or else the project of that name.
-fn project_dir(library: &Library, given: &str) -> Result<PathBuf> {
-    match Project::is_project(Path::new(given)) {
-        true => Ok(given.into()),
-        false => library.dir(given),
-    }
 }
 
 /// Ends by itself, so that forgotten servers do not keep memory.
 fn serve(session: &Arc<Session>, project: &str, port: Option<&&str>) -> Result<()> {
     const ALONE: Duration = Duration::from_secs(5 * 60);
     const LONGEST: Duration = Duration::from_secs(30 * 60);
-    session.open(&project_dir(&session.library, project)?)?;
-    let port = port.map_or(Ok(mcp::PORT), |p| p.parse())?;
-    let servers = mcp::serve(session.clone(), port)?;
-    let at = &servers.addresses;
-    println!("{}", at.admin);
-    if let Ok(remote) = &at.remote {
-        println!("{remote}");
+    match project {
+        "map" => {
+            let token = std::env::var("GME_TOKEN").ok();
+            let access = token.map(|t| Access::new(&library::server(), &t)).transpose()?;
+            session.enter(access)?;
+        }
+        folder => session.open(Path::new(folder))?,
     }
-    let parent = std::os::unix::process::parent_id();
+    let port = port.map_or(Ok(mcp::PORT), |p| p.parse())?;
+    let served = mcp::serve(session.clone(), port)?;
+    println!("{}", served.address);
+    system::alone();
     loop {
         std::thread::sleep(Duration::from_secs(5));
-        let alone = std::os::unix::process::parent_id() != parent;
+        let alone = system::alone();
         let quiet = session.quiet();
         if quiet > LONGEST || (alone && quiet > ALONE) {
             println!(
@@ -150,7 +147,7 @@ fn run(args: &[&str]) -> Result<()> {
     match args {
         [] => {
             let session = Session::start(Role::Window)?;
-            desktop::end_on_signals(session.clone(), || ())?;
+            desktop::end_when_asked(session.clone(), || ())?;
             let done = guarded(|| window(&session));
             desktop::end_anyway(&session)?;
             done.inspect_err(|e| desktop::notify(&format!("{e:#}")))?;
@@ -163,8 +160,7 @@ fn run(args: &[&str]) -> Result<()> {
         [sandbox::WORKER] => sandbox::worker()?,
         ["--install"] => println!("Installed {}", desktop::install()?.display()),
         ["export", project, out, rest @ ..] if matches!(rest, [] | ["--all-at-once"]) => {
-            let dir = project_dir(&Library::standard(), project)?;
-            let (project, world) = Project::open(&dir)?;
+            let (project, world) = Project::open(Path::new(project))?;
             let budget = rest.is_empty().then(stream::Budget::default);
             let out = Path::new(out);
             let done = level::export_with(&world, &project.dir, out, &world.level, budget)?;
@@ -180,8 +176,7 @@ fn run(args: &[&str]) -> Result<()> {
             println!("in {:.1} s", start.elapsed().as_secs_f32());
         }
         ["store", project, folder, outlines] => {
-            let dir = project_dir(&Library::standard(), project)?;
-            store(&dir, Path::new(folder), Path::new(outlines), start)?;
+            store(Path::new(project), Path::new(folder), Path::new(outlines), start)?;
         }
         ["unpack", folder, project] => {
             let dir = Path::new(project);
@@ -195,16 +190,23 @@ fn run(args: &[&str]) -> Result<()> {
             let took = start.elapsed().as_secs_f32();
             println!("{} objects in {took:.1} s", world.objects.len());
         }
-        ["send", folder, server] => {
+        ["send", folder] => {
             let token = std::env::var("GME_TOKEN").context("GME_TOKEN is not set")?;
-            let say = |s: String| println!("{:5.1} s  {s}", start.elapsed().as_secs_f32());
-            let access = Access::new(server, &token)?;
+            let last = parking_lot::Mutex::new(String::new());
+            let say = |s: String| {
+                let mut last = last.lock();
+                if *last != s {
+                    println!("{:5.1} s  {s}", start.elapsed().as_secs_f32());
+                    *last = s;
+                }
+            };
+            let access = Access::new(&library::server(), &token)?;
             let done = checkout::send_all(Path::new(folder), access, "First version", &say)?;
             say(format!("{} tiles have a new version", done.len()));
         }
         ["serve", project, rest @ ..] => {
             let session = Session::start(Role::Server)?;
-            desktop::end_on_signals(session.clone(), || std::process::exit(0))?;
+            desktop::end_when_asked(session.clone(), || std::process::exit(0))?;
             let done = guarded(|| serve(&session, project, rest.first()));
             desktop::end_anyway(&session)?;
             done?;

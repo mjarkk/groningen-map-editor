@@ -33,6 +33,13 @@ pub struct Limits {
     pub warnings: Vec<String>,
 }
 
+impl Limits {
+    /// The map may grow beyond what BeamNG can load at once: this only says how heavy it is.
+    pub fn describe(&self) -> String {
+        format!("textures {} MB, {} material slots", self.texture_bytes >> 20, self.slots)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Texture {
     width: u32,

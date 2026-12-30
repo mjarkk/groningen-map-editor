@@ -9,11 +9,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use shared::api::{Blob, NewVersion, Publish, Sha, TileState, Tiles};
+use shared::api::{Blob, MOST_CLAIMS, NewVersion, Publish, Sha, TileState, Tiles};
 use shared::grid::Place;
 
 use crate::claims::SERVER;
 use crate::model::{World, now};
+use crate::online::names;
 use crate::remote::{Access, Server};
 use crate::tile::{self, Blobs, Known, Loading, Pictures};
 
@@ -40,7 +41,7 @@ struct List {
 pub struct Checkout {
     dir: PathBuf,
     blobs: Blobs,
-    server: Server,
+    pub(crate) server: Arc<Server>,
     list: List,
     /// What the server said last.
     pub seen: Option<Tiles>,
@@ -94,7 +95,7 @@ impl Checkout {
         Ok(Self {
             dir: dir.to_owned(),
             blobs,
-            server: Server::new(access),
+            server: Arc::new(Server::new(access)),
             list,
             seen: None,
         })
@@ -143,11 +144,35 @@ impl Checkout {
         self.seen.as_ref()?.tiles.iter().find(|t| t.id == place)
     }
 
-    /// Asks the server how things are. Gives the claimed tiles that others published since, which must not happen.
+    /// Asks the server how things are.
     pub fn look(&mut self, world: &RwLock<World>) -> Result<()> {
-        self.list.me = self.server.me()?.name;
+        let me = self.server.me()?.name;
+        if me != self.list.me && !world.read().touched.is_empty() {
+            bail!("there is work of {} in this map that was not published; sign in as {0} first", self.list.me);
+        }
+        self.list.me = me;
         self.seen = Some(self.server.tiles()?);
         self.settle(world)
+    }
+
+    /// The claims now end at `until`, by the clock of this computer; None when that is not known. Closes tiles whose claim ran out.
+    pub fn last_until(&mut self, until: Option<u64>, world: &RwLock<World>) -> Result<()> {
+        /// Need not be on disk to the second.
+        const LATER: u64 = 300;
+        let mut moved = false;
+        if let Some(until) = until {
+            for end in self.list.tiles.values_mut().filter_map(|h| h.until.as_mut()) {
+                moved |= until.abs_diff(*end) > LATER;
+                *end = until;
+            }
+        }
+        let open = Some(self.claimed());
+        // Only when it differs: this holds up everybody who looks.
+        if world.read().open != open {
+            world.write().open = open;
+            moved = true;
+        }
+        if moved { self.write() } else { Ok(()) }
     }
 
     /// Opens the tiles that are claimed and here in the current version, and closes all others.
@@ -182,20 +207,24 @@ impl Checkout {
         places.iter().filter(newer).copied().collect()
     }
 
+    /// Refuses tiles that were changed here and then published by somebody else.
+    fn not_overtaken(&self, places: &BTreeSet<Place>, world: &RwLock<World>) -> Result<()> {
+        let outdated = self.outdated(places);
+        let both: Vec<Place> = outdated.intersection(&world.read().touched).copied().collect();
+        if both.is_empty() {
+            return Ok(());
+        }
+        bail!(
+            "tile {} was changed here, but somebody else published a new version since, so this work cannot be published any more. See with \
+             `history` what it was, let it go with `release` and `discard`, and do it again on the new version",
+            names(&both)
+        )
+    }
+
     /// Fetches the current version of these tiles and puts them in the map.
     pub fn fetch(&mut self, places: &BTreeSet<Place>, hands: &Hands) -> Result<Outcome> {
         let wanted = self.outdated(places);
-        let ours: Vec<String> = wanted
-            .intersection(&hands.world.read().touched)
-            .map(Place::to_string)
-            .collect();
-        if !ours.is_empty() {
-            bail!(
-                "tile {} was changed here and by somebody else on the server. Publishing it is no longer possible: let it go with `discard`, or \
-                 save what you made as a build file first",
-                ours.join(", ")
-            );
-        }
+        self.not_overtaken(&wanted, hands.world)?;
         self.load(&wanted, hands)?;
         let version = |p: &Place| (*p, self.list.tiles.get(p).map_or(0, |h| h.version));
         Ok(Outcome {
@@ -268,6 +297,9 @@ impl Checkout {
         note: Option<&str>,
         hands: &Hands,
     ) -> Result<Outcome> {
+        // Before others are kept out of a tile in which no work can be done here.
+        self.look(hands.world)?;
+        self.not_overtaken(places, hands.world)?;
         let list: Vec<Place> = places.iter().copied().collect();
         self.server.claim(&list, note)?;
         self.look(hands.world)?;
@@ -345,6 +377,8 @@ impl Checkout {
                 outcome.unchanged.push(*place);
                 continue;
             }
+            // As the others will read it: what they would refuse stays here.
+            tile::read(&self.blobs, &list.sha256, *place)?;
             let blobs = manifest.blobs();
             let prints: HashMap<Arc<str>, u64> = world
                 .shapes
@@ -371,6 +405,9 @@ impl Checkout {
             let here: Vec<Blob> = files.into_values().filter(|b| self.blobs.has(b)).collect();
             self.server
                 .send(&here, &self.blobs, &hands.megabytes("Sending"))?;
+            // That may have taken longer than a claim lasts.
+            let list: Vec<Place> = places.iter().copied().collect();
+            self.server.claim(&list, None)?;
             let states = self.server.publish(&Publish {
                 tiles: new,
                 note: note.to_owned(),
@@ -418,15 +455,26 @@ impl Checkout {
             .copied()
             .collect();
         if !changed.is_empty() && !discard {
-            let names: Vec<String> = changed.iter().map(Place::to_string).collect();
+            let changed: Vec<Place> = changed.into_iter().collect();
             bail!(
                 "tile {} has changes that were not published. Publish them, or give `discard` to lose them",
-                names.join(", ")
+                names(&changed)
             );
         }
-        let list: Vec<Place> = places.iter().copied().collect();
-        self.server.release(&list)?;
-        self.look(hands.world)?;
+        let is_mine = |p: &&Place| {
+            let claim = self.state_of(**p).and_then(|t| t.claim.as_ref());
+            claim.is_some_and(|c| c.by == self.list.me)
+        };
+        let mine: BTreeSet<Place> = places.iter().filter(is_mine).copied().collect();
+        // Work whose claim ran out can be let go too, also when somebody else has the tile now.
+        let others: Vec<Place> = places.iter().filter(|p| !mine.contains(p) && !changed.contains(p)).copied().collect();
+        if !others.is_empty() {
+            bail!("tile {} is not claimed by you", names(&others));
+        }
+        if !mine.is_empty() {
+            self.server.release(&mine.into_iter().collect::<Vec<_>>())?;
+            self.look(hands.world)?;
+        }
         if changed.is_empty() {
             return Ok(());
         }
@@ -471,8 +519,6 @@ pub fn send_all(
     note: &str,
     say: &(dyn Fn(String) + Sync),
 ) -> Result<Vec<(Place, u32)>> {
-    /// In one publication: the server takes no more.
-    const AT_ONCE: usize = 20;
     let blobs = Blobs::at(folder.join("blobs"));
     let tiles: BTreeMap<Place, Blob> = serde_json::from_slice(&fs::read(folder.join(LIST))?)?;
     let server = Server::new(access);
@@ -493,7 +539,7 @@ pub fn send_all(
         tiles.len()
     ));
     let mut done = vec![];
-    for part in new.chunks(AT_ONCE) {
+    for part in new.chunks(MOST_CLAIMS) {
         let places: Vec<Place> = part.iter().map(|(p, _)| **p).collect();
         server.claim(&places, Some(note))?;
         let (mut files, mut versions) = (BTreeMap::new(), vec![]);
@@ -521,6 +567,8 @@ pub fn send_all(
                 all.div_ceil(1 << 20)
             ))
         })?;
+        // Sending may have taken longer than a claim lasts.
+        server.claim(&places, Some(note))?;
         let states = server.publish(&Publish {
             tiles: versions,
             note: note.to_owned(),

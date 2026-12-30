@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::Mutex;
 
+use crate::system::is_running;
+
 const MB: u64 = 1 << 20;
 const MACOS: bool = cfg!(target_os = "macos");
+const LINUX: bool = cfg!(target_os = "linux");
 /// Stays free for the desktop. More with a server than with the window, so that servers give way first.
 const RESERVE_WINDOW: u64 = 2000 * MB;
 const RESERVE_SERVER: u64 = 3000 * MB;
@@ -65,9 +68,9 @@ pub struct Card {
 impl Card {
     /// Takes no video memory yet. Only the window gets the real card: tests and copies that ended while they were drawing are
     /// thought to have hung the driver, and with it the whole computer (28 Dec 2026). They draw on the processor.
-    /// macOS has no driver for that, so there everybody gets the real card.
+    /// Only Linux has a driver for that, so elsewhere everybody gets the real card.
     pub fn find(role: Role) -> Result<Self> {
-        let on_processor = role == Role::Server && !MACOS;
+        let on_processor = role == Role::Server && LINUX;
         if on_processor {
             only_processor()?;
         }
@@ -177,17 +180,14 @@ pub fn game_runs() -> bool {
 #[cfg(target_os = "macos")]
 use super::macos::programs;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+use crate::system::programs;
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn programs() -> Vec<String> {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten();
     all.filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
         .collect()
-}
-
-fn is_running(pid: libc::pid_t) -> bool {
-    // Sound: signal 0 is never sent, it only asks whether the process is there.
-    let there = unsafe { libc::kill(pid, 0) } == 0;
-    there || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// How much this program may take.
@@ -264,12 +264,12 @@ impl Share {
         let signs = folder().and_then(|d| Ok(fs::read_dir(d)?));
         for f in signs.into_iter().flatten().flatten() {
             let name = f.file_name();
-            let Some(pid) = name.to_str().and_then(|n| n.parse::<libc::pid_t>().ok()) else {
+            let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
                 continue;
             };
             if !is_running(pid) {
                 fs::remove_file(f.path()).ok();
-            } else if pid as u32 != std::process::id() {
+            } else if pid != std::process::id() {
                 return false;
             }
         }

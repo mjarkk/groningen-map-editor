@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -12,11 +11,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use shared::api::{
     Blob, Claim, ClaimTiles, Claims, Download, Downloads, Failure, MOST_BLOBS, Me, PROTOCOL,
-    Publish, Published, ReleaseTiles, Released, Sha, TileState, Tiles, Upload, Uploads,
+    Presence, Present, Publish, Published, ReleaseTiles, Released, Sha, TileState, Tiles, Upload, Uploads,
     WantDownloads, WantUploads,
 };
 use shared::grid::Place;
 
+use crate::system;
 use crate::tile::Blobs;
 
 const AT_ONCE: usize = 8;
@@ -70,12 +70,7 @@ impl Access {
         }
         let temp = file.with_extension("tmp");
         fs::remove_file(&temp).ok();
-        let mut options = fs::OpenOptions::new();
-        let mut new = options
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut new = system::create_private(&temp)?;
         new.write_all(&serde_json::to_vec_pretty(self)?)?;
         Ok(fs::rename(temp, file)?)
     }
@@ -160,6 +155,11 @@ impl Server {
 
     pub fn tiles(&self) -> Result<Tiles> {
         self.get("/tiles")
+    }
+
+    /// Tells where the agents here are, and gives those of everybody.
+    pub fn meet(&self, here: &Present) -> Result<Presence> {
+        self.ask("/presence", Some(here))
     }
 
     pub fn claim(&self, tiles: &[Place], note: Option<&str>) -> Result<Vec<Claim>> {
@@ -336,7 +336,6 @@ fn side_by_side<T: Sync>(list: &[T], work: impl Fn(&T) -> Result<()> + Sync) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn a_token_is_only_sent_where_nobody_listens_in() {
@@ -368,10 +367,12 @@ mod tests {
             .unwrap()
             .write(&file)
             .unwrap();
-        assert_eq!(
-            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(Access::read(&file).unwrap().unwrap().token, "gme_x");
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }

@@ -9,8 +9,8 @@ use glam::Vec3;
 use shared::grid::{Place, Tile};
 
 use crate::files::LevelFile;
-use crate::model::{Change, Draft, Object, Shape, World};
-use crate::tile::{place_of, places_changed};
+use crate::model::{Change, Draft, Material, Object, Shape, World};
+use crate::tile::{harmless, harmless_material, place_of, places_changed};
 
 /// By whom changes are that came from the server.
 pub const SERVER: &str = "server";
@@ -26,6 +26,7 @@ struct Touch<'a> {
     objects: Vec<(u64, Option<&'a Object>)>,
     shapes: Vec<&'a Arc<str>>,
     materials: Vec<&'a Arc<str>>,
+    new_materials: Vec<(&'a str, &'a Material)>,
     files: Vec<(&'a Arc<str>, Option<&'a LevelFile>)>,
 }
 
@@ -64,6 +65,7 @@ impl World {
                 .collect(),
             shapes: draft.shapes.iter().map(|(k, _)| k).collect(),
             materials: draft.materials.iter().map(|(k, _)| k).collect(),
+            new_materials: draft.materials.iter().filter_map(|(k, m)| Some((&**k, m.as_ref()?))).collect(),
             files: draft.files.iter().map(|(k, f)| (k, f.as_ref())).collect(),
         };
         let touched = self.may(&touch)?;
@@ -87,6 +89,7 @@ impl World {
                 .collect(),
             shapes: change.shapes.iter().map(|(k, ..)| k).collect(),
             materials: change.materials.iter().map(|(k, ..)| k).collect(),
+            new_materials: vec![],
             files: change
                 .files
                 .iter()
@@ -158,9 +161,19 @@ impl World {
             places.extend(places_changed(name, self.files.get(*name), *after)?);
         }
         let Some(open) = &self.open else {
+            // This map goes to nobody.
             places.extend(self.users(touch).into_iter().flat_map(|(_, p)| p));
             return Ok(places);
         };
+        for (id, o) in touch.objects.iter().filter_map(|(id, o)| Some((id, (*o)?))) {
+            let same = self.objects.get(id).is_some_and(|b| (&b.class, &b.name, &b.extra) == (&o.class, &o.name, &o.extra));
+            if !same {
+                harmless(place_of(o), &o.class, &o.name, &o.fields())?;
+            }
+        }
+        for (name, m) in &touch.new_materials {
+            harmless_material(name, &serde_json::from_str(&m.json)?)?;
+        }
         let closed: BTreeSet<Place> = places.difference(open).copied().collect();
         if !closed.is_empty() {
             let (tile, it) = if closed.len() == 1 {
@@ -389,6 +402,27 @@ mod tests {
             ..Default::default()
         };
         assert!(w.change("me", "", iron).is_err());
+    }
+
+    #[test]
+    fn nothing_that_the_game_runs_gets_into_a_tile() {
+        let mut w = world();
+        let add = |class: &str, name: &str, extra: &str| {
+            let o = Object { class: class.into(), name: name.into(), extra: extra.into(), ..lamp(1.0) };
+            objects(vec![(9, Some(o))])
+        };
+        for bad in [
+            add("BeamNGTrigger", "", "{}"),
+            add("SpawnSphere", "", r#"{"spawnScript": "echo(1);"}"#),
+            add("TSStatic", "", r#"{"LuaFunction": "x"}"#),
+            add("TSStatic", "a\"}) os.exit()", "{}"),
+        ] {
+            assert!(w.change("me", "", bad).is_err());
+        }
+        w.change("me", "", add("TSStatic", "post 1", r#"{"collisionType": "None"}"#)).unwrap();
+        let odd = Material::parse("odd", &json!({"class": "Prefab"})).unwrap();
+        let odd = Draft { materials: vec![("odd".into(), Some(odd))], ..Default::default() };
+        assert!(w.change("me", "", odd).is_err());
     }
 
     #[test]

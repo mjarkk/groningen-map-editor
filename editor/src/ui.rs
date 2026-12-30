@@ -9,7 +9,7 @@ use gpui::{prelude::FluentBuilder as _, *};
 use parking_lot::Mutex;
 
 use gpui_component::{
-    ActiveTheme as _, Icon, Root, Selectable as _, Sizable as _, Theme, ThemeMode, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, Root, Selectable as _, Sizable as _, Theme, ThemeMode, TitleBar,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -24,13 +24,14 @@ use gpui_kit_assets::IconName;
 
 use crate::desktop;
 use crate::labels;
-use crate::mcp::{self, Addresses, Servers};
+use crate::mcp::{self, Served};
 use crate::overlay;
-use crate::picker;
 use crate::render::{Camera, Mode, Picture, View, game_runs};
 use crate::session::{Agent, Eyes, Session};
+use shared::grid::Tile;
 
 mod config;
+mod enter;
 
 /// Often enough to see edits come in, rare enough to cost nothing when nobody works.
 pub(crate) const LOOK_FOR_CHANGES: Duration = Duration::from_millis(150);
@@ -89,8 +90,8 @@ pub(crate) fn quit(session: &Session, cx: &mut App) {
     cx.quit()
 }
 
-/// Asks which project to open, then shows it, until the last window is closed.
-pub fn run(session: Arc<Session>, reopen: Option<String>) {
+/// Opens the map, after signing in when that is needed, and shows it until the last window is closed.
+pub fn run(session: Arc<Session>) {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx| {
@@ -105,7 +106,7 @@ pub fn run(session: Arc<Session>, reopen: Option<String>) {
                 }
             })
             .detach();
-            let window = picker::open(session, reopen, cx);
+            let window = enter::open(session, false, cx);
             cx.spawn(async move |cx| {
                 if let Err(e) = window.await {
                     eprintln!("cannot open a window: {e:#}");
@@ -141,16 +142,16 @@ pub(crate) fn set_up(session: &Arc<Session>, window: &mut Window, cx: &mut App) 
     });
 }
 
-/// The window of the open project.
+/// The window of the open map.
 pub(crate) fn open_editor(
     session: Arc<Session>,
-    servers: Servers,
+    served: Served,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let options = window_options(size(px(1600.), px(950.)), size(px(800.), px(500.)), cx);
     cx.open_window(options, move |window, cx| {
         set_up(&session, window, cx);
-        let view = cx.new(|cx| Editor::new(session, servers, window, cx));
+        let view = cx.new(|cx| Editor::new(session, served, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })
 }
@@ -164,7 +165,9 @@ struct Key {
     world: Option<PathBuf>,
     rev: u64,
     agents: Vec<(String, u64, u64)>,
-    show: [bool; 4],
+    show: [bool; 5],
+    /// `Online::news` while the tiles are shown.
+    tiles: u64,
     /// Corners drawn so far, and whether they are closed.
     outline: (usize, bool),
     mode: Mode,
@@ -192,25 +195,26 @@ struct Notice {
     gone: bool,
 }
 
-/// What the views without a map change by: the world, and each agent's picture, rest and edits.
-type News = (u64, Vec<(String, u64, u64, u64)>);
+/// What the views without a map change by: the world, each agent's picture, rest and edits, and the tiles.
+type News = (u64, Vec<(String, u64, u64, u64)>, u64);
+
+/// What an agent of somebody else sees, drawn on this computer.
+struct Sees {
+    /// From where, and which version of the tile there.
+    of: (Camera, u32),
+    number: u64,
+    picture: Option<image::RgbaImage>,
+}
 
 struct Editor {
     session: Arc<Session>,
-    server: Addresses,
-    /// Stopped when the project is left.
-    servers: Arc<Mutex<Option<Servers>>>,
+    /// Where agents on this computer connect to.
+    address: String,
+    /// Stopped when the map is left.
+    served: Arc<Mutex<Option<Served>>>,
     /// The project the fields below are about.
     of: Option<PathBuf>,
     focus: FocusHandle,
-    /// Where the name of a new external user is typed.
-    name_input: Entity<InputState>,
-    /// Where backups are sent to.
-    destination_input: Entity<InputState>,
-    /// Whether a backup was on its way when the window was last drawn.
-    was_sending: bool,
-    /// `Session::traffic_written` when the window was last drawn.
-    traffic_seen: u64,
     camera: Camera,
     speed: f32,
     keys: HashSet<String>,
@@ -227,6 +231,8 @@ struct Editor {
     viewpoints: bool,
     edits: bool,
     labelled: bool,
+    /// The borders of the tiles are drawn.
+    bordered: bool,
     /// Corners of an area that is being drawn.
     outline: Option<Vec<[f32; 3]>>,
     /// The outline is closed and waits for its name.
@@ -239,13 +245,14 @@ struct Editor {
     follow: Option<String>,
     /// Per agent: number of its picture, width it was made for, picture.
     thumbs: HashMap<String, (u64, u32, Arc<RenderImage>)>,
+    others_see: HashMap<String, Sees>,
+    /// When such a picture was last asked for, and whether it is still to come.
+    asked_other: Option<(Instant, bool)>,
     list_height: f32,
     /// Size of the agents view, and pixels per unit.
     grid: (Size<Pixels>, f32),
     watching: Watching,
     section: config::Section,
-    /// The explanations of Config that are folded out: of users and of backups.
-    unfolded: [bool; 2],
     /// The agent last flown to: another click on it follows it.
     flown: Option<String>,
     notice: Notice,
@@ -255,7 +262,7 @@ struct Editor {
     copied: bool,
     outdated: bool,
     _tick: Task<()>,
-    _enter: [Subscription; 3],
+    _enter: Subscription,
 }
 
 fn image_of(width: u32, height: u32, pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
@@ -311,6 +318,9 @@ fn ago(a: &Agent) -> String {
 }
 
 fn totals(a: &Agent) -> String {
+    if a.looks + a.edits == 0 {
+        return "has not looked or changed anything here".into();
+    }
     format!("{} looks and {} edits in total", a.looks, a.edits)
 }
 
@@ -324,8 +334,11 @@ fn counts(a: &Agent) -> Div {
     h_flex()
         .flex_none()
         .gap_2()
-        .child(count(IconName::Eye, a.looks))
-        .child(count(IconName::SquarePen, a.edits))
+        // Of agents of other people the numbers are not known.
+        .when(a.looks + a.edits > 0, |d| {
+            d.child(count(IconName::Eye, a.looks))
+                .child(count(IconName::SquarePen, a.edits))
+        })
 }
 
 fn activity(id: (&'static str, usize), a: &Agent, muted: Hsla) -> impl IntoElement + use<> {
@@ -431,31 +444,10 @@ mod tests {
 impl Editor {
     fn new(
         session: Arc<Session>,
-        servers: Servers,
+        served: Served,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name of a new user"));
-        let enter = cx.subscribe_in(
-            &name_input,
-            window,
-            |this, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    this.add_user(window, cx);
-                }
-            },
-        );
-        let destination_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("user@server:/folder"));
-        let entered = cx.subscribe_in(
-            &destination_input,
-            window,
-            |this, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    this.set_destination(cx);
-                }
-            },
-        );
         let area_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name of the area"));
         let named = cx.subscribe_in(
             &area_input,
@@ -480,11 +472,7 @@ impl Editor {
                         this.outdated = true;
                         cx.notify();
                     }
-                    let sending = this.watching == Watching::Config && this.session.sending();
-                    let traffic = match this.watching {
-                        Watching::Config => this.session.traffic_written(),
-                        _ => this.traffic_seen,
-                    };
+                    this.see_others(cx);
                     let changed = if this.map_shown() {
                         this.key().is_some_and(|k| this.wants(&k))
                     } else {
@@ -502,11 +490,7 @@ impl Editor {
                         || this.busy()
                         || this.says() != this.notice.text
                         || this.stale()
-                        || sending != this.was_sending
-                        || traffic != this.traffic_seen
                     {
-                        this.was_sending = sending;
-                        this.traffic_seen = traffic;
                         cx.notify();
                     }
                     false
@@ -518,14 +502,10 @@ impl Editor {
         });
         let mut me = Self {
             session,
-            server: servers.addresses.clone(),
-            servers: Arc::new(Mutex::new(Some(servers))),
+            address: served.address.clone(),
+            served: Arc::new(Mutex::new(Some(served))),
             of: None,
             focus,
-            name_input,
-            destination_input,
-            was_sending: false,
-            traffic_seen: 0,
             camera: Camera {
                 eye: Vec3::new(0., -200., 120.),
                 at: Vec3::ZERO,
@@ -546,6 +526,7 @@ impl Editor {
             viewpoints: true,
             edits: true,
             labelled: false,
+            bordered: true,
             outline: None,
             naming: false,
             area_input,
@@ -553,11 +534,12 @@ impl Editor {
             mode: Mode::Game,
             follow: None,
             thumbs: HashMap::new(),
+            others_see: HashMap::new(),
+            asked_other: None,
             list_height: 0.0,
             grid: Default::default(),
             watching: Watching::Agents,
             section: Default::default(),
-            unfolded: [false; 2],
             flown: None,
             notice: Notice {
                 text: String::new(),
@@ -569,7 +551,7 @@ impl Editor {
             copied: false,
             outdated: false,
             _tick: tick,
-            _enter: [enter, entered, named],
+            _enter: named,
         };
         me.go_to_start();
         me
@@ -600,21 +582,18 @@ impl Editor {
         cx.notify();
     }
 
-    /// Another project may have taken the place of this one: a copy, or one that an agent opened.
-    fn follow_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// An agent may have opened another map.
+    fn follow_project(&mut self) {
         let dir = self.session.dir();
         if dir.is_none() || dir == self.of {
             return;
         }
         self.of = dir;
-        (self.outline, self.naming) = (None, false);
-        (self.unfolded, self.flown) = ([false; 2], None);
-        let to = self.session.destination().unwrap_or_default();
-        self.destination_input
-            .update(cx, |input, cx| input.set_value(to, window, cx));
+        (self.outline, self.naming, self.flown) = (None, false, None);
     }
 
-    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the map to sign in as somebody else.
+    fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agents = self.session.agents();
         if !agents.iter().any(|a| a.last.elapsed() < AT_WORK) {
             return self.leave(window, cx);
@@ -622,8 +601,8 @@ impl Editor {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Agents are at work",
-            Some("Going back stops the MCP server."),
-            &["Stay", "Go back"],
+            Some("This stops the MCP server."),
+            &["Stay", "Close the map"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -635,20 +614,20 @@ impl Editor {
         .detach();
     }
 
-    /// Closes the project and goes back to the window that asks for one.
+    /// Goes back to the window that asks who you are.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, servers) = (self.session.clone(), self.servers.clone());
+        let (session, served) = (self.session.clone(), self.served.clone());
         let here = window.window_handle();
         cx.spawn(async move |_, cx| {
             let leaving = session.clone();
             let left =
                 cx.background_spawn(
-                    async move { leaving.leave(move || drop(servers.lock().take())) },
+                    async move { leaving.leave(move || drop(served.lock().take())) },
                 );
             let done = match left.await {
                 Ok(()) => {
-                    let picker = cx.update(|cx| picker::open(session.clone(), None, cx));
-                    picker.await.map(|_| ())
+                    let enter = cx.update(|cx| enter::open(session.clone(), true, cx));
+                    enter.await.map(|_| ())
                 }
                 Err(e) => Err(e),
             };
@@ -676,9 +655,7 @@ impl Editor {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
     ) {
-        let start = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let start = crate::library::home().unwrap_or_default();
         let answer = cx.prompt_for_new_path(&start, Some(&name));
         cx.spawn(async move |this, cx| {
             let picked = answer.await;
@@ -718,7 +695,7 @@ impl Editor {
             WIDEST
         } / w)
             .min(1.0);
-        let agents = self.session.agents();
+        let agents = self.session.everyone();
         Some(Key {
             camera: self.camera,
             width: (w * shrink) as u32,
@@ -736,7 +713,14 @@ impl Editor {
                     )
                 })
                 .collect(),
-            show: [self.roads, self.viewpoints, self.edits, self.labelled],
+            show: [
+                self.roads,
+                self.viewpoints,
+                self.edits,
+                self.labelled,
+                self.bordered,
+            ],
+            tiles: if self.bordered { self.session.online.news() } else { 0 },
             outline: (self.outline.as_ref().map_or(0, Vec::len), self.naming),
             mode: self.mode,
         })
@@ -773,7 +757,7 @@ impl Editor {
         };
         {
             let w = world.read();
-            let agents = self.session.agents();
+            let agents = self.session.everyone();
             if self.roads {
                 let (c, r) = overlay::center_of(&key.camera);
                 overlay::roads(&w, c, r.max(500.0), &mut view.lines, &mut view.flats);
@@ -789,6 +773,10 @@ impl Editor {
                 overlay::labelled(&all, &mut view.lines);
                 // Lines are all on top or none: from above, roofs would hide the outlines.
                 view.on_top = key.camera.flat.is_some();
+            }
+            if self.bordered {
+                overlay::tiles(&self.session.online.overview(), &key.camera, &mut view.lines);
+                view.on_top |= key.camera.flat.is_some();
             }
             if let Some(corners) = &self.outline {
                 overlay::drawing(corners, self.naming, &mut view.lines);
@@ -829,29 +817,6 @@ impl Editor {
         .detach();
     }
 
-    fn add_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name_input.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            return;
-        }
-        match self.session.add_user(&name) {
-            Ok(_) => {
-                self.name_input
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-            }
-            Err(e) => self.session.say(format!("Failed: {e:#}")),
-        }
-        cx.notify();
-    }
-
-    fn set_destination(&mut self, cx: &mut Context<Self>) {
-        let to = self.destination_input.read(cx).value().to_string();
-        if let Err(e) = self.session.set_destination(&to) {
-            self.session.say(format!("Failed: {e:#}"));
-        }
-        cx.notify();
-    }
-
     fn watch(&mut self, to: Watching, cx: &mut Context<Self>) {
         (self.watching, self.copied) = (to, false);
         cx.notify();
@@ -864,13 +829,13 @@ impl Editor {
     fn news(&self) -> News {
         let rev = self.session.world().ok();
         let rev = rev.and_then(|w| w.try_read().map(|w| w.rev));
-        let agents = self.session.agents();
+        let agents = self.session.everyone();
         let agents = agents.into_iter().map(|a| {
             let seen = a.seen.as_ref().map_or(0, |s| s.number + 1);
             let rest = a.last.elapsed().as_secs() / 10;
             (a.name, seen, rest, a.edits as u64)
         });
-        (rev.unwrap_or(self.news.0), agents.collect())
+        (rev.unwrap_or(self.news.0), agents.collect(), self.session.online.news())
     }
 
     /// A fault of the picture comes before what the project last said.
@@ -1159,11 +1124,21 @@ impl Editor {
         let size = self.area.0.size;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let mut all = self.place_names(w, h);
+        if self.bordered {
+            let tiles = overlay::tile_names(&self.session.online.overview(), &self.camera, (w, h));
+            all.extend(tiles.into_iter().map(|(text, color, x, y)| Label {
+                x,
+                y,
+                text,
+                color,
+                outside: false,
+            }));
+        }
         if !self.viewpoints {
             return all;
         }
         let agents = self
-            .elsewhere(&self.session.agents())
+            .elsewhere(&self.session.everyone())
             .into_iter()
             .filter_map(|a| {
                 let place = match &a.seen {
@@ -1200,16 +1175,23 @@ impl Editor {
         width: u32,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
-        let seen = a.seen.as_ref()?;
-        let width = width.min(seen.width);
+        let theirs = self.others_see.get(&a.name);
+        let (number, full) = match a.seen.as_ref().filter(|s| !s.pixels.is_empty()) {
+            Some(seen) => (seen.number, seen.width),
+            None => (theirs?.number, theirs?.picture.as_ref()?.width()),
+        };
+        let width = width.min(full);
         if let Some((n, w, image)) = self.thumbs.get(&a.name)
-            && (*n, *w) == (seen.number, width)
+            && (*n, *w) == (number, width)
         {
             return Some(image.clone());
         }
-        let full = image::RgbaImage::from_raw(seen.width, seen.height, seen.pixels.to_vec())?;
-        let height = (width * seen.height / seen.width.max(1)).clamp(1, width * 2);
-        let small = if width == seen.width {
+        let full = match a.seen.as_ref().filter(|s| !s.pixels.is_empty()) {
+            Some(seen) => image::RgbaImage::from_raw(seen.width, seen.height, seen.pixels.to_vec())?,
+            None => theirs?.picture.clone()?,
+        };
+        let height = (width * full.height() / full.width().max(1)).clamp(1, width * 2);
+        let small = if width == full.width() {
             full
         } else {
             image::imageops::thumbnail(&full, width, height)
@@ -1217,7 +1199,7 @@ impl Editor {
         let made = image_of(small.width(), small.height(), small.into_raw())?;
         if let Some((_, _, old)) = self
             .thumbs
-            .insert(a.name.clone(), (seen.number, width, made.clone()))
+            .insert(a.name.clone(), (number, width, made.clone()))
         {
             cx.drop_image(old, None);
         }
@@ -1226,7 +1208,7 @@ impl Editor {
 
     fn overview(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = cx.entity();
-        let agents = self.session.agents();
+        let agents = self.session.everyone();
         let (size, scale) = self.grid;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let (tile_w, tile_h) = tiles(agents.len(), w, h);
@@ -1241,6 +1223,7 @@ impl Editor {
         let theme = cx.theme();
         let (muted, border, card) = (theme.muted_foreground, theme.border, theme.group_box);
         let empty = agents.is_empty();
+        let tiles_here = self.session.online.overview();
         // Where they fit, the tiles stand in the middle.
         let columns = ((w - GAP) / (tile_w + GAP)).floor().max(1.0) as usize;
         let rows = agents.len().div_ceil(columns) as f32;
@@ -1274,7 +1257,13 @@ impl Editor {
                             .text_color(muted)
                             .map(|d| match picture {
                                 Some(p) => d.child(img(p).size_full().object_fit(ObjectFit::Cover)),
-                                None => d.child("Has not looked at the map yet"),
+                                None => d.child(match a.focus.filter(|_| a.looks == 0) {
+                                    Some(f) if tiles_here.here(f).is_none() => {
+                                        format!("Tile {} is not on this computer yet", Tile::at([f.x.into(), f.y.into()]))
+                                    }
+                                    Some(f) => format!("At work in tile {}", Tile::at([f.x.into(), f.y.into()])),
+                                    None => "Has not looked at the map yet".to_owned(),
+                                }),
                             }),
                     )
                     .child(
@@ -1355,8 +1344,63 @@ impl Editor {
             )
     }
 
+    /// Draws here what the agents of other people see: the server only says from where they look. One picture at a time and not many a second,
+    /// after those for the person and for the agents here. What others did not publish yet is not in it.
+    fn see_others(&mut self, cx: &mut Context<Self>) {
+        const BETWEEN: Duration = Duration::from_millis(500);
+        const SIZE: (u32, u32) = (640, 360);
+        let asked = self.asked_other.is_some_and(|(at, waiting)| waiting || at.elapsed() < BETWEEN);
+        if asked || self.watching == Watching::Config || self.moving() {
+            return;
+        }
+        let mut others = self.session.online.others();
+        self.others_see.retain(|name, _| others.iter().any(|a| a.name == *name));
+        let tiles = self.session.online.overview();
+        others.sort_by_key(|a| (self.others_see.contains_key(&a.name), a.last.elapsed()));
+        let next = others.into_iter().find_map(|a| {
+            let camera = a.seen.as_ref().map(|s| s.camera).or(a.focus.map(Camera::looking_at))?;
+            // Drawn anew when it looks elsewhere, and when that tile was fetched again.
+            let version = tiles.here(camera.at)?;
+            let of = (camera, version);
+            (self.others_see.get(&a.name).map(|s| s.of) != Some(of)).then_some((a.name, of))
+        });
+        let Some((name, of)) = next.filter(|_| !game_runs()) else {
+            return;
+        };
+        let view = View {
+            camera: of.0,
+            width: SIZE.0,
+            height: SIZE.1,
+            mode: Mode::Game,
+            marked: vec![],
+            lines: vec![],
+            flats: vec![],
+            on_top: false,
+        };
+        self.asked_other = Some((Instant::now(), true));
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.session.renderer.request(view, false, move |p| {
+            tx.send(p).ok();
+        });
+        cx.spawn(async move |this, cx| {
+            let picture = rx.await.ok().and_then(Result::ok);
+            this.update(cx, |this, cx| {
+                this.asked_other = Some((Instant::now(), false));
+                // Without memory for it the picture of before stays; the next one is tried when the agent looks elsewhere.
+                let sees = this.others_see.entry(name).or_insert(Sees { of, number: 0, picture: None });
+                sees.of = of;
+                if let Some(p) = picture {
+                    (sees.number, sees.picture) = (sees.number + 1, image::RgbaImage::from_raw(p.width, p.height, p.pixels));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let agents = self.session.agents();
+        let agents = self.session.everyone();
         let cards: Vec<_> = agents
             .iter()
             .map(|a| (a.clone(), self.thumbnail(a, 480, cx)))
@@ -1514,9 +1558,11 @@ impl Editor {
                     config.update(cx, |this, cx| this.watch(Watching::Config, cx))
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Close project").disabled(busy).on_click(
-                    move |_, window, cx| close.update(cx, |this, cx| this.back(window, cx)),
-                ))
+                .item(
+                    PopupMenuItem::new("Sign in as somebody else…").disabled(busy).on_click(
+                        move |_, window, cx| close.update(cx, |this, cx| this.sign_out(window, cx)),
+                    ),
+                )
             });
         let saved = if unsaved {
             Button::new("save")
@@ -1576,6 +1622,7 @@ impl Editor {
             1 => self.viewpoints = on,
             2 => self.edits = on,
             3 => self.labelled = on,
+            4 => self.bordered = on,
             _ => self.mode = if on { Mode::Collision } else { Mode::Game },
         }
         cx.notify();
@@ -1600,6 +1647,7 @@ impl Editor {
             self.viewpoints,
             self.edits,
             self.labelled,
+            self.bordered,
             self.mode == Mode::Collision,
         ];
         let memory = self.session.renderer.memory().map(|m| {
@@ -1624,7 +1672,7 @@ impl Editor {
                 }
             })
             .content(move |_, _, cx| {
-                let names = ["Roads", "Viewpoints", "Edits", "Labels", "Collision view"];
+                let names = ["Roads", "Viewpoints", "Edits", "Labels", "Tiles", "Collision view"];
                 let layers = names.into_iter().enumerate().map(|(i, name)| {
                     let me = me.clone();
                     Checkbox::new(("layer", i))
@@ -1742,6 +1790,48 @@ impl Editor {
         )
     }
 
+    /// The first time: there is a map on the server and nothing of it here.
+    fn nothing_here(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let all = self.session.online.overview();
+        let there = all.tiles.values().filter(|t| t.version > 0).count();
+        if there == 0 || all.tiles.values().any(|t| t.here.is_some()) {
+            return None;
+        }
+        let theme = cx.theme();
+        let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let card = v_flex()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .w(px(380.))
+            .p_5()
+            .gap_3()
+            .items_center()
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .shadow_lg()
+            .child(div().child("The map is not on this computer yet"))
+            .child(div().text_xs().text_color(muted).text_center().child(
+                "The whole city is a download of a few GB. Agents can also claim a tile now, and get only that one and the tiles around it.",
+            ))
+            .child(self.fetch_button("fetch-first", format!("Fetch all {there} tiles")).primary());
+        Some(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(card))
+    }
+
+    /// Gets the current version of every tile.
+    fn fetch_button(&self, id: &'static str, label: String) -> Button {
+        let session = self.session.clone();
+        Button::new(id).label(label).disabled(self.busy()).on_click(move |_, _, _| {
+            let session = session.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = session.fetch_tiles(None) {
+                    session.say(format!("Failed: {e:#}"));
+                }
+            });
+        })
+    }
+
     fn viewport(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = cx.entity();
         let frame = self.frame.clone().filter(|_| self.session.dir().is_some());
@@ -1816,6 +1906,7 @@ impl Editor {
         let drawing = self.outline.is_some() && !self.naming;
         let speed = self.sped.map(|_| format!("{:.0} m/s", self.speed));
         let controls = (!empty).then(|| self.map_controls(cx));
+        let fetch = self.nothing_here(cx);
         let notice = self.notice(px(64.), cx);
         div()
             .id("viewport")
@@ -1874,6 +1965,7 @@ impl Editor {
                     .child(speed)
             }))
             .children(controls)
+            .children(fetch)
             .children(notice)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1918,7 +2010,7 @@ impl Render for Editor {
         if !self.focus.is_focused(window) {
             self.keys.clear();
         }
-        self.follow_project(window, cx);
+        self.follow_project();
         self.step(window);
         self.follow_agent();
         self.tell_view();
@@ -1943,8 +2035,7 @@ impl Render for Editor {
                 let flying =
                     ["w", "a", "s", "d", "q", "e"].contains(&k.key.to_lowercase().as_str());
                 // There the letters are typed into a name.
-                let typing = (this.watching == Watching::Config && this.session.dir().is_some())
-                    || this.naming;
+                let typing = this.naming;
                 let drawing = this.map_shown() && this.outline.is_some();
                 if this.watching == Watching::Config && k.key == "escape" {
                     return this.watch(Watching::Map, cx);

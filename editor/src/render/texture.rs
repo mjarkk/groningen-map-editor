@@ -136,7 +136,10 @@ fn unpacked(path: &Path) -> Result<PathBuf> {
     let known = fs::metadata(path)?;
     let mut name = std::hash::DefaultHasher::new();
     (path, known.len(), known.modified()?).hash(&mut name);
-    let home = || std::env::home_dir().map(|h| h.join(".cache"));
+    let home = || match std::env::var_os("LOCALAPPDATA").filter(|_| cfg!(windows)) {
+        Some(d) => Some(PathBuf::from(d).join("Temp")),
+        None => std::env::home_dir().map(|h| h.join(".cache")),
+    };
     let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
     let cache = cache.or_else(home).unwrap_or_else(std::env::temp_dir);
     let folder = cache.join("groningen-map-editor");

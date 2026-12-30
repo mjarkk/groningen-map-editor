@@ -4,32 +4,24 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
-use parking_lot::{Mutex, RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock};
 
 use crate::assemble::{self, Assembled};
-use crate::backup::{self, Destination};
 use crate::files::{self, Edited};
 use crate::level;
 use crate::library::Library;
 use crate::limits;
 use crate::merge::{self, Merged, Plan};
-use crate::model::{Draft, World, now};
+use crate::model::{Draft, World};
+use crate::online::Online;
 use crate::render::{Camera, Mode, Picture, Renderer, Role, Shown, View};
 use crate::store::{Project, Settings, Snapshot, hold};
 use crate::stream;
-use crate::users::{self, Traffic, User};
-
-/// A backup or a copy to the other computer that failed is tried again after this long.
-const AGAIN: Duration = Duration::from_secs(3600);
-/// In the folder of the backups: where which one was sent to.
-const SENT: &str = ".sent";
-/// The other computer gets a new copy by itself this long after the one before.
-const SEND_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 /// An agent that did nothing for this long is no longer shown as present.
 pub const PRESENT: Duration = Duration::from_secs(600);
@@ -67,8 +59,6 @@ pub struct Seen {
     /// Blue, green, red, alpha.
     pub pixels: Arc<Vec<u8>>,
     pub number: u64,
-    /// The agent looked through the eyes of the person at the window: not for external users.
-    pub of_person: bool,
 }
 
 /// What the person at the window has on the screen.
@@ -100,14 +90,6 @@ pub struct Agent {
     pub looks: usize,
 }
 
-/// An external user whose token fits.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Remote {
-    pub user: String,
-    /// The only project that user may work on.
-    pub project: PathBuf,
-}
-
 /// Agents whose last picture stays at hand for `pick`.
 const PICTURES_KEPT: usize = 16;
 
@@ -121,26 +103,16 @@ pub struct Session {
     /// None without a window.
     pub person: Mutex<Option<Eyes>>,
     pub library: Library,
-    /// Held for reading by calls of external users, so that the project stays theirs while they work.
-    switching: RwLock<()>,
+    /// Held while another map takes the place of the open one.
+    switching: Mutex<()>,
+    pub(crate) online: Online,
     status: Mutex<String>,
-    /// A backup is on its way to the other computer, by this process.
-    sending: AtomicBool,
-    sender: AtomicU32,
-    send_failed: Mutex<Option<String>>,
-    /// When the program last tried by itself.
-    backup_tried: Mutex<Option<Instant>>,
-    send_tried: Mutex<Option<Instant>>,
     pub busy: AtomicBool,
     /// The project folder must stay the same meanwhile.
     merging: AtomicBool,
     last_save: Mutex<Instant>,
     /// The open project is being closed: no new calls.
     leaving: AtomicBool,
-    /// Bytes of external users that are not yet in the file of their project.
-    traffic: Mutex<BTreeMap<PathBuf, Traffic>>,
-    /// Goes up when such a file changed.
-    traffic_written: AtomicU64,
     /// Keeps a second copy of the program from writing to the same project.
     held: Mutex<Option<File>>,
     counter: AtomicU64,
@@ -218,19 +190,13 @@ impl Session {
             agents: Mutex::new(BTreeMap::new()),
             person: Mutex::new(None),
             library,
-            switching: RwLock::new(()),
+            switching: Mutex::new(()),
+            online: Online::default(),
             status: Mutex::new(String::new()),
-            sending: AtomicBool::new(false),
-            sender: AtomicU32::new(0),
-            send_failed: Mutex::new(None),
-            backup_tried: Mutex::new(None),
-            send_tried: Mutex::new(None),
             busy: AtomicBool::new(false),
             merging: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             last_save: Mutex::new(Instant::now()),
-            traffic: Default::default(),
-            traffic_written: AtomicU64::new(0),
             held: Mutex::new(None),
             counter: AtomicU64::new(0),
             calls: AtomicUsize::new(0),
@@ -249,8 +215,6 @@ impl Session {
                         return;
                     };
                     session.autosave();
-                    session.auto_backup();
-                    session.write_traffic();
                     let used = *session.last_request.lock() > given_back;
                     if used && given_back.elapsed() > Duration::from_secs(20) {
                         given_back = Instant::now();
@@ -258,6 +222,7 @@ impl Session {
                     }
                 }
             })?;
+        Online::keep_up(&session)?;
         Ok(session)
     }
 
@@ -331,9 +296,6 @@ impl Session {
             return Ok(true);
         }
         self.closing.store(true, Ordering::SeqCst);
-        // A copy that did not arrive is sent again the next time.
-        backup::stop(&self.sender);
-        self.write_traffic();
         let save = || match self.role == Role::Window && self.unsaved() {
             true => self.save().map(|_| ()),
             false => Ok(()),
@@ -362,8 +324,6 @@ impl Session {
         if self.role == Role::Server && self.unsaved() {
             crate::desktop::tell("some changes were not saved");
         }
-        // With what those answers held.
-        self.write_traffic();
         *ended = drawn;
         Ok(drawn)
     }
@@ -388,7 +348,6 @@ impl Session {
             // Their last answers still have to go over the network.
             std::thread::sleep(Duration::from_millis(100));
             stop();
-            self.write_traffic();
             self.close();
             Ok(())
         })
@@ -396,7 +355,8 @@ impl Session {
 
     /// Forgets the open project, which must be saved.
     fn close(&self) {
-        let _switching = self.switching.write();
+        let _switching = self.switching.lock();
+        self.online.detach();
         let mut slot = self.project.lock();
         *self.shown.write() = None;
         *slot = None;
@@ -404,9 +364,6 @@ impl Session {
         *self.held.lock() = None;
         *self.person.lock() = None;
         self.agents.lock().clear();
-        *self.send_failed.lock() = None;
-        *self.backup_tried.lock() = None;
-        *self.send_tried.lock() = None;
         // Without a project a picture request lets the graphics card go.
         self.renderer.let_go();
         crate::memory::give_back();
@@ -432,11 +389,6 @@ impl Session {
                 tell.send(saved).ok();
                 if !go_on {
                     return Ok(());
-                }
-                if let Some(name) = session.name()
-                    && let Err(e) = session.library.set_reopen(&name)
-                {
-                    crate::desktop::tell(format!("cannot note the open project: {e:#}"));
                 }
                 session.again.store(true, Ordering::SeqCst);
                 // The process is replaced when GPUI has let the card go too.
@@ -487,34 +439,6 @@ impl Session {
             .is_none_or(|p| p.as_ref().is_some_and(|p| p.saved_rev != rev))
     }
 
-    pub fn last_project(&self) -> Option<PathBuf> {
-        self.library.last()
-    }
-
-    /// The name of the open project.
-    pub fn name(&self) -> Option<String> {
-        let dir = self.dir()?;
-        self.library
-            .name_of(&dir)
-            .or_else(|| Some(dir.file_name()?.to_string_lossy().into_owned()))
-    }
-
-    /// What the person had open. A server must not change which project the window starts with.
-    fn remember(&self, dir: &Path) {
-        if self.role == Role::Server {
-            return;
-        }
-        if let Some(name) = self.library.name_of(dir)
-            && let Err(e) = self.library.set_last(&name)
-        {
-            eprintln!("cannot remember the open project: {e:#}");
-        }
-    }
-
-    pub fn open_named(&self, name: &str) -> Result<()> {
-        self.open(&self.library.dir(name)?)
-    }
-
     /// Saves what is open, then shows another project.
     pub fn open(&self, dir: &Path) -> Result<()> {
         let dir = std::fs::canonicalize(dir)
@@ -523,14 +447,15 @@ impl Session {
             return Ok(());
         }
         self.not_merging()?;
-        let _switching = self.switching.write();
+        let _switching = self.switching.lock();
         if self.unsaved() {
             self.save()?;
         }
         let start = Instant::now();
         let held = hold(&dir)?;
-        let (project, world) = Project::open(&dir)?;
+        let (project, mut world) = Project::open(&dir)?;
         let name = project.settings.name.clone();
+        self.online.attach(&dir, &mut world, &self.library)?;
         let mut slot = self.project.lock();
         *slot = Some(project);
         *self.shown.write() = Some((Arc::new(RwLock::new(world)), dir.clone()));
@@ -541,277 +466,11 @@ impl Session {
             .values_mut()
             .for_each(|a| (a.seen, a.focus) = (None, None));
         *self.last_save.lock() = Instant::now();
-        self.remember(&dir);
         self.say(format!(
             "Opened {name} in {:.1} s",
             start.elapsed().as_secs_f32()
         ));
         Ok(())
-    }
-
-    /// Takes a copy of a project folder from elsewhere into the list and opens it.
-    pub fn add_folder(&self, from: &Path) -> Result<()> {
-        self.exclusive(|| {
-            self.say("Copying the project");
-            let dir = self.library.adopt(from)?;
-            self.open(&dir)
-        })
-    }
-
-    /// Takes a project off the list.
-    pub fn remove_project(&self, name: &str) -> Result<()> {
-        if self.library.dir(name).ok() == self.dir() {
-            bail!("open another project first");
-        }
-        let to = self.library.remove(name)?;
-        self.say(format!("Removed {name}; its files are in {}", to.display()));
-        Ok(())
-    }
-
-    /// The external users of the open project.
-    pub fn users(&self) -> Result<Vec<User>> {
-        users::list(&self.dir().context("no project is open")?)
-    }
-
-    /// Makes an external user of the open project and gives the token, which cannot be read again.
-    pub fn add_user(&self, name: &str) -> Result<String> {
-        users::add(&self.dir().context("no project is open")?, name)
-    }
-
-    pub fn renew_user(&self, name: &str) -> Result<String> {
-        users::renew(&self.dir().context("no project is open")?, name)
-    }
-
-    pub fn remove_user(&self, name: &str) -> Result<()> {
-        let dir = self.dir().context("no project is open")?;
-        // Nothing writes their traffic back meanwhile.
-        let _traffic = self.traffic.lock();
-        users::remove(&dir, name)
-    }
-
-    /// Counts what went to or came from an external user.
-    pub fn count(&self, who: &Remote, bytes: users::Bytes) {
-        let mut day = backup::stamp(now());
-        day.truncate(10);
-        let mut pending = self.traffic.lock();
-        let of = pending.entry(who.project.clone()).or_default();
-        let total = of.entry(who.user.clone()).or_default();
-        let total = total.entry(day).or_default();
-        total.sent += bytes.sent;
-        total.received += bytes.received;
-    }
-
-    fn write_traffic(&self) {
-        let mut pending = self.traffic.lock();
-        if pending.is_empty() {
-            return;
-        }
-        for (project, more) in std::mem::take(&mut *pending) {
-            if let Err(e) = users::add_traffic(&project, more) {
-                self.say(format!("The traffic of users was not kept: {e:#}"));
-            }
-        }
-        self.traffic_written.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Of the external users of the open project.
-    pub fn traffic(&self) -> Traffic {
-        self.dir().map(|d| users::traffic(&d)).unwrap_or_default()
-    }
-
-    pub fn traffic_written(&self) -> u64 {
-        self.traffic_written.load(Ordering::SeqCst)
-    }
-
-    /// Whose token this is: a user of the open project or of one in the list.
-    pub fn authenticate(&self, token: &str) -> Option<Remote> {
-        let listed = self.library.list();
-        let listed = listed.iter().filter_map(|n| self.library.dir(n).ok());
-        self.dir().into_iter().chain(listed).find_map(|project| {
-            let user = users::find(&project, token)?;
-            Some(Remote { user, project })
-        })
-    }
-
-    /// Keeps the project of an external user open while a call of theirs is at work.
-    pub fn hold_for(&self, who: &Remote) -> Result<RwLockReadGuard<'_, ()>> {
-        let held = self.switching.read();
-        if self.dir().as_ref() != Some(&who.project) {
-            bail!("your project is not open at the moment; ask its owner to open it");
-        }
-        Ok(held)
-    }
-
-    /// Name and folder of the backups of the project in `dir`.
-    fn backup_folder(&self, dir: &Path) -> Result<(String, PathBuf)> {
-        let name = self.library.name_of(dir);
-        let name = name.context("only projects in the list have backups")?;
-        let folder = self.library.backups(&name);
-        Ok((name, folder))
-    }
-
-    /// The backups of the open project, the newest first.
-    pub fn backups(&self) -> Vec<PathBuf> {
-        let folder = self.dir().and_then(|d| self.backup_folder(&d).ok());
-        folder.map(|(_, f)| backup::list(&f)).unwrap_or_default()
-    }
-
-    /// Saves and makes a backup.
-    pub fn backup(&self) -> Result<backup::Made> {
-        if self.unsaved() {
-            self.save()?;
-        }
-        self.backup_saved()
-    }
-
-    /// Of the project as it was last saved.
-    fn backup_saved(&self) -> Result<backup::Made> {
-        // Holds off saving and switching, so that the files belong together.
-        let slot = self.project.lock();
-        let dir = &slot.as_ref().context("no project is open")?.dir;
-        let made = backup::make(dir, &self.backup_folder(dir)?.1)?;
-        self.say(format!(
-            "Backed up: {} files changed ({} MB), {} shared with the backup before",
-            made.copied,
-            made.bytes >> 20,
-            made.shared
-        ));
-        Ok(made)
-    }
-
-    /// Opens a copy of a backup as a project of its own.
-    pub fn restore(&self, from: &Path) -> Result<()> {
-        let name = self.name().context("no project is open")?;
-        let when = from.file_name().context("no backup")?.to_string_lossy();
-        // `2026-12-29_16-04-05` -> `2026-12-29 16h04`
-        let when = match (when.get(..10), when.get(11..13), when.get(14..16)) {
-            (Some(day), Some(hour), Some(minute)) => format!("{day} {hour}h{minute}"),
-            _ => when.into_owned(),
-        };
-        self.exclusive(|| {
-            self.say("Copying the backup");
-            let dir = self
-                .library
-                .adopt_as(from, &format!("{name} from {when}"))?;
-            // A copy to look at does not upload by itself.
-            let mut settings = Project::settings_at(&dir)?;
-            settings.external_backup = None;
-            Project::write_settings_at(&dir, &settings)?;
-            self.open(&dir)
-        })
-    }
-
-    /// Where backups are sent; empty for nowhere.
-    pub fn set_destination(self: &Arc<Self>, to: &str) -> Result<()> {
-        let to = to.trim();
-        let checked = (!to.is_empty())
-            .then(|| to.parse::<Destination>())
-            .transpose()?;
-        let checked = checked.map(|d| d.to_string());
-        {
-            let mut slot = self.project.lock();
-            let project = slot.as_mut().context("no project is open")?;
-            project.settings.external_backup = checked;
-            project.write_settings()?;
-        }
-        *self.send_failed.lock() = None;
-        self.send_in_background();
-        Ok(())
-    }
-
-    /// Where backups of the open project are sent.
-    pub fn destination(&self) -> Option<String> {
-        self.project
-            .lock()
-            .as_ref()?
-            .settings
-            .external_backup
-            .clone()
-    }
-
-    pub fn sending(&self) -> bool {
-        self.sending.load(Ordering::SeqCst)
-    }
-
-    /// Why the last copy to the other computer did not arrive.
-    pub fn send_failed(&self) -> Option<String> {
-        self.send_failed.lock().clone()
-    }
-
-    /// The backup of the open project that the other computer has.
-    pub fn sent(&self) -> Option<PathBuf> {
-        let (_, folder) = self.backup_folder(&self.dir()?).ok()?;
-        let mark = std::fs::read_to_string(folder.join(SENT)).ok()?;
-        let (to, backup) = mark.split_once('\n')?;
-        (self.destination()? == to).then(|| folder.join(backup))
-    }
-
-    /// Sends the newest backup, when there is somewhere to send it to.
-    pub fn send_in_background(self: &Arc<Self>) {
-        // Read now: another project may be open by the time it is sent.
-        let (Some(dir), Some(to)) = (self.dir(), self.destination()) else {
-            return;
-        };
-        if self.sending.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        *self.send_tried.lock() = Some(Instant::now());
-        let session = self.clone();
-        std::thread::spawn(move || {
-            let failed = session.send(&dir, &to).err();
-            let failed =
-                failed.filter(|_| !session.closing() && session.dir().as_ref() == Some(&dir));
-            *session.send_failed.lock() = failed.map(|e| format!("{e:#}"));
-            session.sending.store(false, Ordering::SeqCst);
-        });
-    }
-
-    fn send(&self, dir: &Path, to: &str) -> Result<()> {
-        let (name, folder) = self.backup_folder(dir)?;
-        let Some(newest) = backup::list(&folder).into_iter().next() else {
-            return Ok(());
-        };
-        // A project that cannot be read must not take the place of a good copy.
-        Project::open(&newest).context("this backup cannot be read, so it was not sent")?;
-        backup::send(&newest, &name, &to.parse()?, &backup::ssh(), &self.sender)?;
-        let backup = newest.file_name().context("no backup")?.to_string_lossy();
-        std::fs::write(folder.join(SENT), format!("{to}\n{backup}"))?;
-        Ok(())
-    }
-
-    /// In the window: a backup when the newest is an hour old and something was saved since, and once a day the newest to
-    /// the other computer.
-    fn auto_backup(self: &Arc<Self>) {
-        if self.role != Role::Window || self.closing() {
-            return;
-        }
-        let Some(dir) = self.dir() else {
-            return;
-        };
-        let Ok((_, folder)) = self.backup_folder(&dir) else {
-            return;
-        };
-        let may = |tried: &Mutex<Option<Instant>>| tried.lock().is_none_or(|t| t.elapsed() > AGAIN);
-        let newest = backup::list(&folder).into_iter().next();
-        let due = newest
-            .as_ref()
-            .is_none_or(|n| backup::age(n) >= backup::EVERY && backup::changed(&dir, n));
-        if due
-            && may(&self.backup_tried)
-            && let Err(e) = self.backup_saved()
-        {
-            *self.backup_tried.lock() = Some(Instant::now());
-            self.say(format!("Backup failed: {e:#}"));
-        }
-        let newest = backup::list(&folder).into_iter().next();
-        // The mark is written when a copy arrives, so its age is that of the copy.
-        let send_due = match self.sent() {
-            None => true,
-            Some(sent) => newest != Some(sent) && backup::age(&folder.join(SENT)) >= SEND_EVERY,
-        };
-        if newest.is_some() && send_due && may(&self.send_tried) {
-            self.send_in_background();
-        }
     }
 
     /// Where the map goes over what BeamNG can take.
@@ -856,54 +515,11 @@ impl Session {
         Ok(())
     }
 
-    /// Goes on in a copy with a name like `name`; the open project stays as it was last saved.
-    pub fn duplicate(&self, name: &str) -> Result<()> {
-        self.not_merging()?;
-        let world = self.world()?;
-        let _switching = self.switching.write();
-        let dir = self.library.new_dir(name)?;
-        let mut slot = self.project.lock();
-        let project = slot.as_mut().context("no project is open")?;
-        let start = Instant::now();
-        self.look_outside_in(project)?;
-        let snapshot = Snapshot::of(&world.read());
-        let saved = project.save_as(&dir, snapshot)?;
-        world.write().read_from_pack(&saved);
-        let dir = std::fs::canonicalize(dir)?;
-        project.dir = dir.clone();
-        *self.held.lock() = Some(hold(&dir)?);
-        *self.shown.write() = Some((world, dir.clone()));
-        let name = project.settings.name.clone();
-        drop(slot);
-        *self.last_save.lock() = Instant::now();
-        self.remember(&dir);
-        self.say(format!(
-            "Copied to {name} in {:.1} s",
-            start.elapsed().as_secs_f32()
-        ));
-        Ok(())
-    }
-
     pub fn set_autosave(&self, minutes: u32) -> Result<()> {
         let mut slot = self.project.lock();
         let project = slot.as_mut().context("no project is open")?;
         project.settings.autosave_minutes = minutes;
         project.write_settings()
-    }
-
-    /// Makes a project from a BeamNG level, named after its folder, and opens it.
-    pub fn import(&self, from: &Path) -> Result<()> {
-        self.exclusive(|| {
-            let name = from.file_name().map(|n| n.to_string_lossy().into_owned());
-            let to = self.library.new_dir(&name.unwrap_or_default())?;
-            let made = level::import(from, &to, &|s| self.say(format!("Importing: {s}")));
-            if made.is_err() {
-                // Made just now, and only half.
-                std::fs::remove_dir_all(&to).ok();
-            }
-            made?;
-            self.open(&to)
-        })
     }
 
     /// `all_at_once`: every object in the level file, for tools that work on the level before the game gets it.
@@ -1061,7 +677,7 @@ impl Session {
         })
     }
 
-    fn exclusive<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn exclusive<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.closing() {
             bail!("the program is closing");
         }
@@ -1114,7 +730,6 @@ impl Session {
         view: &View,
         picture: &Picture,
         part: [f32; 4],
-        of_person: bool,
     ) -> u64 {
         let number = self.counter.fetch_add(1, Ordering::Relaxed);
         let seen = Arc::new(Seen {
@@ -1124,7 +739,6 @@ impl Session {
             height: picture.height,
             pixels: Arc::new(picture.pixels.clone()),
             number,
-            of_person,
         });
         let mut agents = self.agents.lock();
         // A picture is megabytes, and anyone may call themself by a new name every time.
@@ -1166,13 +780,21 @@ impl Session {
             .collect()
     }
 
+    /// Those here and those of other people, whose names start with the name of the person.
+    pub fn everyone(&self) -> Vec<Agent> {
+        let mut all = self.agents();
+        all.extend(self.online.others());
+        all
+    }
+
     pub fn agent(&self, name: &str) -> Option<Agent> {
-        self.agents.lock().get(name).cloned()
+        let here = self.agents.lock().get(name).cloned();
+        here.or_else(|| self.online.others().into_iter().find(|a| a.name == name))
     }
 
     /// One line per other agent that was busy near `at` lately.
     pub fn neighbours(&self, name: &str, at: Vec3, radius: f32) -> Vec<String> {
-        self.agents()
+        self.everyone()
             .into_iter()
             .filter(|a| a.name != name && a.last.elapsed() < Duration::from_secs(300))
             .filter_map(|a| {
@@ -1201,15 +823,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("agentic-leave-{}", std::process::id()));
         std::fs::remove_dir_all(&root).ok();
         let library = Library::at(root.clone());
-        let dir = library.new_dir("village").unwrap();
-        std::fs::create_dir_all(dir.join("level")).unwrap();
-        let pack = crate::store::PackWriter::create(&dir).unwrap();
-        Project::create(&dir, "village", "l", pack, &World::default()).unwrap();
+        let dir = library.prepare("kim").unwrap();
         let s = Session::start_in(Role::Server, library).unwrap();
         s.open(&dir).unwrap();
         assert!(hold(&dir).is_err(), "taken while it is open");
         let servers = crate::mcp::serve(s.clone(), 0).unwrap();
-        let admin = servers.addresses.admin.clone();
+        let admin = servers.address.clone();
         let admin = admin.trim_start_matches("http://").trim_end_matches("/mcp");
         std::net::TcpStream::connect(admin).unwrap();
 

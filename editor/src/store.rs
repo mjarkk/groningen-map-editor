@@ -5,9 +5,10 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
@@ -276,17 +277,24 @@ impl PackWriter {
     fn append(dir: &Path, id: u64, end: u64, cap: u64) -> Result<Self> {
         let (segment, len) = split(end);
         let path = pack_path(dir, id, segment);
-        let file = OpenOptions::new().append(true).open(&path)?;
+        // Windows shortens no file that was opened to append.
+        let mut file = OpenOptions::new().write(true).open(&path)?;
         // Longer than the last saved state says: the rest is from a save that never finished.
-        file.set_len(len)?;
-        Ok(Self {
+        let clean = file.metadata()?.len() == len || file.set_len(len).is_ok();
+        file.seek(SeekFrom::End(0))?;
+        let mut pack = Self {
             file: BufWriter::with_capacity(1 << 20, file),
             id,
             segment,
             len,
             cap,
             path,
-        })
+        };
+        if !clean {
+            // Windows does not do that either while the file is mapped. The rest does no harm: nothing names it.
+            pack.next_segment()?;
+        }
+        Ok(pack)
     }
 
     fn next_segment(&mut self) -> Result<()> {
@@ -346,9 +354,16 @@ pub struct Scratch {
 
 impl Scratch {
     pub fn create(dir: &Path) -> Result<Self> {
-        let path = dir.join(format!("scratch-{}.tmp", std::process::id()));
-        // Only one merge runs at a time, so this is what a crash left.
-        fs::remove_file(&path).ok();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        // What a crash left, or Windows did not delete while it was mapped. Only one of these is written at a time.
+        let old = fs::read_dir(dir)?.flatten().filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("scratch-") && name.ends_with(".tmp")
+        });
+        old.for_each(|e| drop(fs::remove_file(e.path())));
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("scratch-{}-{number}.tmp", std::process::id()));
         Ok(Self {
             // One file without end: it is mapped as a whole.
             pack: PackWriter::create_at(path.clone(), 0, u64::MAX)?,
@@ -370,9 +385,8 @@ impl Scratch {
 
     pub fn finish(mut self) -> Result<Vec<Shape>> {
         self.pack.file.flush()?;
-        // Sound: the file is ours alone and has no name after the next line.
+        // Sound: the file is ours alone, and nothing writes to it any more. When this is dropped it has no name either.
         let map = Arc::new(unsafe { Mmap::map(&File::open(&self.path)?)? });
-        fs::remove_file(&self.path)?;
         let there = std::mem::take(&mut self.shapes).into_iter().map(|(s, at)| {
             s.moved(Geometry::Mapped {
                 map: map.clone(),

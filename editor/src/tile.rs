@@ -9,10 +9,10 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use shared::api::{Blob, LARGEST_BLOB, Sha};
 use shared::grid::{Place, Tile};
@@ -727,6 +727,57 @@ pub fn write(
     Ok((blobs.put(&bytes)?, manifest))
 }
 
+/// What a tile may hold. BeamNG runs what some other objects carry: it pastes the `luaFunction` of a BeamNGTrigger into Lua, for one.
+const CLASSES: [&str; 9] = [
+    "TSStatic",
+    "DecalRoad",
+    "River",
+    "MeshRoad",
+    "WaterBlock",
+    "WaterPlane",
+    "SpotLight",
+    "PointLight",
+    "SpawnSphere",
+];
+/// Parts of the names of fields that hold code, or say what is spawned or read.
+const NOT_FIELDS: [&str; 7] = ["script", "command", "function", "lua", "class", "spawn", "file"];
+const LARGEST_FIELDS: usize = 16 << 10;
+
+fn no_code(key: &str, words: &[&str]) -> Result<()> {
+    // The game does not mind the case of a field name.
+    let low = key.to_ascii_lowercase();
+    if words.iter().any(|w| low.contains(w)) {
+        bail!("the field {key} cannot be used: BeamNG may run it, or read a file by it");
+    }
+    Ok(())
+}
+
+/// Tiles go to everybody, and later into the game. So nothing in them may be more than a thing to look at or drive on. `base` holds the
+/// sky and the settings of the level, which admins make.
+pub fn harmless(place: Place, class: &str, name: &str, fields: &Map<String, Value>) -> Result<()> {
+    let words = match place {
+        Place::Base => &NOT_FIELDS[..4],
+        Place::At(_) => &NOT_FIELDS[..],
+    };
+    if place != Place::Base && !CLASSES.contains(&class) {
+        bail!("a tile holds no {class}; only {}", CLASSES.join(", "));
+    }
+    let plain = |c: char| c.is_alphanumeric() || " _-.".contains(c);
+    if !name.chars().all(plain) {
+        bail!("a name holds letters, digits, spaces, `_`, `-` and `.`");
+    }
+    fields.keys().try_for_each(|k| no_code(k, words))
+}
+
+/// The same for a material: BeamNG makes an object of the `class` it names.
+pub fn harmless_material(name: &str, material: &Value) -> Result<()> {
+    let fields = material.as_object().with_context(|| format!("the material {name} is no object"))?;
+    if fields.get("class").is_some_and(|c| c != "Material") {
+        bail!("the material {name} is not of the class Material");
+    }
+    fields.keys().try_for_each(|k| no_code(k, &NOT_FIELDS[..4])).with_context(|| format!("material {name}"))
+}
+
 /// Reads and checks a manifest. `place` is the tile it was given out as.
 pub fn read(blobs: &Blobs, sha: &Sha, place: Place) -> Result<Manifest> {
     let bytes = blobs.unpacked(sha, LARGEST_MANIFEST)?;
@@ -773,6 +824,18 @@ pub fn read(blobs: &Blobs, sha: &Sha, place: Place) -> Result<Manifest> {
         .find(|s| !m.shapes.contains_key(*s))
     {
         bail!("tile {place} uses the model {name} but does not have it");
+    }
+    for o in &m.objects {
+        let fields = o.fields.as_object().context("no fields")?;
+        harmless(place, &o.class, &o.name, fields)
+            .and_then(|()| match o.fields.to_string().len() > LARGEST_FIELDS {
+                true => Err(anyhow!("it has more than {} KB of fields", LARGEST_FIELDS >> 10)),
+                false => Ok(()),
+            })
+            .with_context(|| format!("object {} of tile {place}", o.id))?;
+    }
+    for (name, material) in &m.materials {
+        harmless_material(name, material).with_context(|| format!("tile {place}"))?;
     }
     if let Some(name) = m.loose.keys().find(|n| !crate::files::loose(n)) {
         bail!("tile {place} has a file {name:?}, which does not belong in a level");

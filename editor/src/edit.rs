@@ -266,68 +266,6 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     })
 }
 
-/// What external users may make and write to. Their map is played on the owner's computer, and BeamNG runs what some
-/// objects hold: it pastes the `luaFunction` of a BeamNGTrigger into Lua, for one.
-const GUEST_CLASSES: [&str; 9] = [
-    "TSStatic",
-    "DecalRoad",
-    "River",
-    "MeshRoad",
-    "WaterBlock",
-    "WaterPlane",
-    "SpotLight",
-    "PointLight",
-    "SpawnSphere",
-];
-/// Parts of the names of fields that hold code, say what is spawned or name a file.
-const GUEST_NOT_FIELDS: [&str; 7] = [
-    "script", "command", "function", "lua", "class", "spawn", "file",
-];
-/// Metres of road an external user may draw at once; the checks walk along all of it.
-const GUEST_ROAD: f64 = 100_000.0;
-
-/// Refuses what an external user may not do to this object. Moving and deleting others is allowed.
-fn guest_may(op: &Op, o: &Object) -> Result<()> {
-    let writes = !matches!(op.what, Do::Set)
-        || op.fields.is_some()
-        || op.name.is_some()
-        || op.group.is_some()
-        || op.nodes.is_some()
-        || op.shape.is_some();
-    if writes && !GUEST_CLASSES.contains(&&*o.class) {
-        bail!(
-            "external users cannot make or write to a {}; only {}",
-            o.class,
-            GUEST_CLASSES.join(", ")
-        );
-    }
-    for key in op.fields.iter().flatten().map(|(k, _)| k) {
-        // The game does not mind the case of a field name.
-        let low = key.to_ascii_lowercase();
-        if GUEST_NOT_FIELDS.iter().any(|w| low.contains(w)) {
-            bail!("external users cannot set {key}: BeamNG may run it, or read a file by it");
-        }
-    }
-    let plain = |c: char| c.is_alphanumeric() || " _-.".contains(c);
-    if op.name.as_ref().is_some_and(|n| !n.chars().all(plain)) {
-        bail!("a name holds letters, digits, spaces, `_`, `-` and `.`");
-    }
-    let along = |w: &[[f64; 4]]| {
-        (0..3)
-            .map(|i| (w[1][i] - w[0][i]).powi(2))
-            .sum::<f64>()
-            .sqrt()
-    };
-    if op
-        .nodes
-        .as_ref()
-        .is_some_and(|n| n.windows(2).map(along).sum::<f64>() > GUEST_ROAD)
-    {
-        bail!("a road of more than {} km", GUEST_ROAD / 1000.0);
-    }
-    Ok(())
-}
-
 /// The game loads only what lies below `main/MissionGroup`; a shorter name gets the rest of the path.
 fn folder(group: &str) -> Result<String> {
     const TOP: &str = "main/MissionGroup";
@@ -440,12 +378,7 @@ pub fn edit_but(
     ops: &[Op],
     keep: &[Keep],
 ) -> Result<Edited> {
-    change(world, by, why, ops, keep, false)
-}
-
-/// `edit` for an external user.
-pub fn edit_as_guest(world: &mut World, by: &str, why: &str, ops: &[Op]) -> Result<Edited> {
-    change(world, by, why, ops, &[], true)
+    change(world, by, why, ops, keep)
 }
 
 fn change(
@@ -454,7 +387,6 @@ fn change(
     why: &str,
     ops: &[Op],
     keep: &[Keep],
-    guest: bool,
 ) -> Result<Edited> {
     let merged: HashSet<Arc<str>> = match keep.is_empty() {
         true => HashSet::new(),
@@ -555,14 +487,7 @@ fn change(
                 }
             }
             for mut o in targets {
-                if guest {
-                    guest_may(op, &o)?;
-                }
                 apply(world, op, &mut o)?;
-                // Fields set one call after another must not make an object of any size.
-                if guest && op.fields.is_some() && o.extra.len() > 16 << 10 {
-                    bail!("object {} would have more than 16 KB of fields", o.id);
-                }
                 if op.on_ground {
                     let (x, y, z) = (o.pos[0] as f32, o.pos[1] as f32, o.pos[2] as f32);
                     let own = o.id;
@@ -1124,65 +1049,6 @@ mod tests {
             )],
         );
         assert_eq!(w.objects[&e.unwrap().added[0]].pos, [3.0, 3.0, 5.0]);
-    }
-
-    #[test]
-    fn external_users_plant_nothing_the_game_runs() {
-        let mut w = world();
-        let add = |class: &str, more: Value| {
-            let mut v = json!({"do": "add", "class": class, "pos": [3, 3, 5]});
-            v.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            op(v)
-        };
-        for bad in [
-            add("BeamNGTrigger", json!({})),
-            add("Prefab", json!({})),
-            add(
-                "SpawnSphere",
-                json!({"fields": {"spawnScript": "echo(1);"}}),
-            ),
-            add(
-                "TSStatic",
-                json!({"shape": "post", "fields": {"LuaFunction": "x"}}),
-            ),
-            add(
-                "TSStatic",
-                json!({"shape": "post", "fields": {"className": "x"}}),
-            ),
-            add(
-                "TSStatic",
-                json!({"shape": "post", "name": "a\"}) os.exit()"}),
-            ),
-        ] {
-            assert!(
-                edit_as_guest(&mut w, "eve/a", "", &[bad.clone()]).is_err(),
-                "{bad:?}"
-            );
-        }
-        // The owner's own agents may make a trigger; a guest may then delete it, but not fill it.
-        let id = edit(&mut w, "a", "", &[add("BeamNGTrigger", json!({}))])
-            .unwrap()
-            .added[0];
-        let on = |what: &str, more: Value| {
-            let mut v = json!({"do": what, "which": {"ids": [id, id]}});
-            v.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            [op(v)]
-        };
-        for bad in [
-            on("set", json!({"fields": {"luaFunction": "x"}})),
-            on("set", json!({"name": "x"})),
-            on("copy", json!({})),
-        ] {
-            assert!(edit_as_guest(&mut w, "eve/a", "", &bad).is_err(), "{bad:?}");
-        }
-        edit_as_guest(&mut w, "eve/a", "", &on("set", json!({"shift": [1, 0, 0]}))).unwrap();
-        edit_as_guest(&mut w, "eve/a", "", &on("delete", json!({}))).unwrap();
-        let fine = add("TSStatic", json!({"shape": "post", "name": "post 1"}));
-        edit_as_guest(&mut w, "eve/a", "", &[fine]).unwrap();
     }
 
     #[test]
