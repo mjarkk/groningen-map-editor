@@ -43,7 +43,7 @@ The program is not signed, for that costs money every year. So the first time yo
 Every release has the SHA-256 of its packages in `SHA256SUMS`.
 
 After that the editor keeps itself up to date. It looks for a new release when it starts and every six hours, installs it, and shows **Update available** at the top. A click there
-saves and restarts; nothing happens until you click. Config → Map shows the version. GitHub is told nothing but that somebody asks. An editor that you built yourself does not update.
+saves and restarts; nothing happens until you click. Config → Map shows the version. GitHub is told nothing but that somebody asks. An editor that you built yourself does the same.
 
 ## Working together
 

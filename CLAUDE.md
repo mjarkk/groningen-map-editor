@@ -43,7 +43,8 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 Made by hand on the user's Mac, for Linux and Windows on x86_64 and macOS on Apple silicon: docs/release.md has the steps, and what each system needs. Never publish a release or make
 a tag unless the user asks; make a draft first.
 
-- `GME_VERSION` at build time makes a build a release. Without it the program never updates itself.
+- A build gets its version from `GME_VERSION` in the environment, or else from `.cargo/config.toml`. So a build from source updates itself too, once there is a release with a
+  higher version than the one in that file.
 - `release/package.sh` names the packages, and `update.rs` looks for those names and for the program at a fixed place in them: change both together. Editors that are out there
   look for the names of today.
 - The updater takes only a newer whole version, checks size and SHA-256 with what GitHub's API says, takes nothing but the program out of the package, and lets that install itself

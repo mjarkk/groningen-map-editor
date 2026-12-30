@@ -9,7 +9,8 @@ an error on their Config page instead.
 ## Steps
 
 1. Take a clean checkout of `main`. The version is higher than that of every release, as `0.2.0`.
-2. Build the three programs, each with `GME_VERSION=<version>` in the environment. A program built without it never updates itself. Use `--locked`.
+2. Build the three programs, each with `GME_VERSION=<version>` in the environment. A builder that passes no environment takes the version from
+   `.cargo/config.toml`: change it there first. `package.sh` refuses a program with another version. Use `--locked`.
 3. Run `cargo test --workspace --locked` on the Mac.
 4. Pack each of them:
 

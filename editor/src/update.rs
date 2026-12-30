@@ -17,7 +17,7 @@ use crate::desktop;
 use crate::remote::is_near;
 use crate::system;
 
-/// `GME_VERSION` when a release is built (docs/release.md), such as `0.2.0`. Without it the program was built from source, and stays as it is.
+/// `GME_VERSION` during the build, such as `0.2.0`: from the environment, or else from `.cargo/config.toml`. Without any the program stays as it is.
 pub const VERSION: Option<&str> = match option_env!("GME_VERSION") {
     Some(v) if !v.is_empty() => Some(v),
     _ => None,
