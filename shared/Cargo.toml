@@ -1,6 +1,6 @@
 [package]
 name = "shared"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "What the editor and the server of the Groningen map agree on: the tiles and the messages"
 license = "WTFPL"

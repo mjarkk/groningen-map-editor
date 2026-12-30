@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["editor", "shared", "server"]
 
+[workspace.package]
+version = "0.1.4"
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

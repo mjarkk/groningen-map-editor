@@ -8,7 +8,8 @@ an error on their Config page instead.
 
 ## Steps
 
-1. Take a clean checkout of `main`. The version is higher than that of every release, as `0.2.0`. Put it in `.cargo/config.toml`, commit and push: every build of that commit has it.
+1. Take a clean checkout of `main`. The version is higher than that of every release, as `0.2.0`. Put it in `.cargo/config.toml` and in `Cargo.toml`, and run
+   `cargo update --workspace` for `Cargo.lock`. Commit the three together and push: every build of that commit has it.
 2. Run `cargo test --workspace --locked` on the Mac.
 3. Build all three from that same commit:
    - macOS on the Mac itself: `MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p editor`
