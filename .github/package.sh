@@ -49,6 +49,9 @@ linux-*)
 esac
 
 HOME=$try/home "$unpacked" --install
+if [[ $system = windows-* ]]; then
+    [ -f "$try/home/Microsoft/Windows/Start Menu/Programs/Groningen Map Editor.lnk" ]
+fi
 says=$("$installed" --version)
 echo "the installed program says: $says"
 [ "${says%$'\r'}" = "$version" ]

@@ -25,14 +25,14 @@ All pictures were made by the editor, from the map as it comes out of the tiles.
 
 ## Install
 
-Download the package for your computer from [the latest release](https://github.com/mjarkk/groningen-map-editor/releases/latest). You need a graphics card with Vulkan, or a Mac.
+Download the package for your computer from [the latest release](https://github.com/mjarkk/groningen-map-editor/releases/latest). You need a graphics card with Vulkan, or a Mac with
+Apple silicon.
 
 | | Package | |
 |---|---|---|
 | Linux | `…-linux-x86_64.zip` | Unpack it and run `./groningen-map-editor --install` once. The editor is then in the menu of programs. Made for Ubuntu 22.04 and all that is newer |
 | Windows | `…-windows-x86_64.zip` | Unpack it and open `groningen-map-editor.exe` |
-| macOS, Apple silicon | `…-macos-aarch64.zip` | Unpack it, and move the app to the folder Applications in your home folder (make it when it is not there) |
-| macOS, Intel | `…-macos-x86_64.zip` | The same |
+| macOS | `…-macos-aarch64.zip` | Unpack it, and move the app to the folder Applications in your home folder (make it when it is not there) |
 
 The program is not signed, for that costs money every year. So the first time your computer warns you:
 

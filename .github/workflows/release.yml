@@ -73,8 +73,8 @@ jobs:
           # In an older Ubuntu, for the program runs on systems with that C library and every later one.
           - { system: linux-x86_64, runner: ubuntu-24.04, container: "ubuntu:22.04" }
           - { system: windows-x86_64, runner: windows-2025 }
+          # GitHub sometimes has none of these free, and then gives up after 15 minutes: "Re-run failed jobs" repeats only this one.
           - { system: macos-aarch64, runner: macos-26 }
-          - { system: macos-x86_64, runner: macos-26-intel }
     name: ${{ matrix.system }}
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
@@ -94,7 +94,7 @@ jobs:
         run: |
           apt-get update -q
           # The last two are for the tests: they draw on the processor.
-          apt-get install -qy --no-install-recommends build-essential clang cmake curl ca-certificates git pkg-config zip unzip \
+          apt-get install -qy --no-install-recommends build-essential clang cmake curl ca-certificates git pkg-config zip unzip zstd \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libvulkan1 mesa-vulkan-drivers
           target=x86_64-unknown-linux-gnu
@@ -110,10 +110,23 @@ jobs:
       - name: Get Rust
         # In the version of rust-toolchain.toml.
         run: rustup show active-toolchain || rustup toolchain install
+      # What this repository did not write takes most of the time to compile, and is the same every time. Cargo.lock has a hash of all of it.
+      - name: Get what an earlier run compiled
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &compiled |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ matrix.system }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml') }}-${{ hashFiles('Cargo.lock', 'editor/Cargo.toml') }}
+          restore-keys: ${{ matrix.system }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml') }}-
       - name: Build
-        run: cargo build --release --locked -p editor
+        id: build
+        # The program and its tests at once.
+        run: cargo build --release --locked -p editor -p shared --all-targets
       - name: Test
-        run: cargo test --release --locked -p editor -p shared
+        run: cargo test --release --locked -p editor -p shared --no-fail-fast
       - name: Pack
         run: .github/package.sh "$GME_VERSION" "$SYSTEM"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -122,6 +135,20 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 7
+      # Nothing of the program itself: that is always built from the commit.
+      - name: Leave out the program
+        id: leave
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          cargo clean --release --locked -p editor -p shared
+          rm -rf target/debug target/tmp target/doc
+          du -sh target
+      - name: Keep what was compiled
+        if: ${{ !cancelled() && steps.leave.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *compiled
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Only when every system built and passed its tests.
   publish:
@@ -143,7 +170,7 @@ jobs:
         run: |
           cd packages
           ls -l
-          [ "$(ls groningen-map-editor-"$VERSION"-*.zip | wc -l)" = 4 ]
+          [ "$(ls groningen-map-editor-"$VERSION"-*.zip | wc -l)" = 3 ]
           sha256sum *.zip | tee SHA256SUMS
           # Nobody sees it before all files are there: gh makes a draft first.
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes ./*
