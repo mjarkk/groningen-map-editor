@@ -1376,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "editor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "ash",
@@ -6043,7 +6043,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -6082,7 +6082,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
