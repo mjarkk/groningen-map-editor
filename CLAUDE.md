@@ -40,20 +40,15 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 
 ## Releases
 
-The user makes them: Actions → Release → Run workflow (`.github/workflows/release.yml`). Never publish one, or make a tag, unless they ask. Empty version: the next patch version.
-Without "publish" it only builds, tests and packs, as `0.2.0-test.<run>`: use that to try a change on Windows and macOS (`gh workflow run release.yml --ref <branch> -f publish=false`).
+Made by hand on the user's Mac, for Linux and Windows on x86_64 and macOS on Apple silicon: docs/release.md has the steps, and what each system needs. Never publish a release or make
+a tag unless the user asks; make a draft first.
 
-- Packages are made for Linux and Windows on x86_64 and for macOS on Apple silicon, by the choice of the user.
-- A run takes what earlier runs compiled of the dependencies from GitHub's cache; the program itself is always built from the commit. The cache is made anew when `Cargo.lock`,
-  `editor/Cargo.toml` or the toolchain changes, and GitHub throws it away after a week without a run. Only what a run on main leaves there is seen by all branches.
-- GitHub sometimes has no Mac free and cancels that job after 15 minutes. "Re-run failed jobs" on the page of the run (`gh run rerun <run> --failed`) repeats only that one, and
-  then publishes with the packages that the others made.
 - `GME_VERSION` at build time makes a build a release. Without it the program never updates itself.
-- `.github/package.sh` names the packages and `update.rs` looks for those names, and for the program at a fixed place in them: change both together. Editors that are out there
+- `release/package.sh` names the packages, and `update.rs` looks for those names and for the program at a fixed place in them: change both together. Editors that are out there
   look for the names of today.
 - The updater takes only a newer whole version, checks size and SHA-256 with what GitHub's API says, takes nothing but the program out of the package, and lets that install itself
   with `--install`. So `--install` and `--version` must keep working without a window. The running program stays as it is until the person clicks.
-- Whoever can publish a release here can run a program on the computers of all users. Keep the actions pinned to a commit, and `contents: write` in the last job only.
+- Whoever can publish a release here can run a program on the computers of all users.
 - `GME_RELEASES` names a stand-in for GitHub, on this computer only; `editor/tests/update.rs` uses it for a whole update.
 
 ## Testing

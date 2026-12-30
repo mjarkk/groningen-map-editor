@@ -17,10 +17,23 @@ use crate::desktop;
 use crate::remote::is_near;
 use crate::system;
 
-/// Put in by `.github/workflows/release.yml`, such as `0.2.0`. Without it the program was built from source, and stays as it is.
+/// `GME_VERSION` when a release is built (docs/release.md), such as `0.2.0`. Without it the program was built from source, and stays as it is.
 pub const VERSION: Option<&str> = match option_env!("GME_VERSION") {
     Some(v) if !v.is_empty() => Some(v),
     _ => None,
+};
+
+/// `GME_VERSION=0.2.0;` for `release/package.sh`, which looks for it in programs that do not run on the computer where they are packed. The version
+/// alone says nothing: such numbers are also in the paths of other crates.
+pub static MARK: [u8; 48] = {
+    let (name, version) = (b"GME_VERSION=", match VERSION { Some(v) => v.as_bytes(), None => b"" });
+    let mut mark = [b';'; 48];
+    let mut i = 0;
+    while i < name.len() + version.len() {
+        mark[i] = if i < name.len() { name[i] } else { version[i - name.len()] };
+        i += 1;
+    }
+    mark
 };
 
 pub fn version() -> &'static str {
@@ -163,7 +176,7 @@ impl Release {
         (v.whole && !self.draft && !self.prerelease).then_some(v)
     }
 
-    /// The names are given by `.github/package.sh`.
+    /// The names are given by `release/package.sh`.
     fn package(&self, version: Version, system: &str, arch: &str) -> Result<&Package> {
         let name = format!("groningen-map-editor-{version}-{system}-{arch}.zip");
         let found = self.assets.iter().find(|p| p.name == name);

@@ -162,7 +162,11 @@ fn run(args: &[&str]) -> Result<()> {
         }
         [sandbox::WORKER] => sandbox::worker()?,
         ["--install"] => println!("Installed {}", desktop::install()?.display()),
-        ["--version"] => println!("{}", update::VERSION.unwrap_or("built from source")),
+        ["--version"] => {
+            // Or it would be left out of the program.
+            std::hint::black_box(&update::MARK);
+            println!("{}", update::VERSION.unwrap_or("built from source"));
+        }
         ["update"] => {
             let folder = library::Library::standard().update();
             match update::look(&update::Source::standard()?, &folder, &|_| ())? {
