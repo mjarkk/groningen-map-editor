@@ -183,7 +183,7 @@ struct Key {
     world: Option<PathBuf>,
     rev: u64,
     agents: Vec<(String, u64, u64)>,
-    show: [bool; 6],
+    show: [bool; 7],
     /// `Online::news` while the tiles are shown.
     tiles: u64,
     /// Which state of the feedback, and the spot that new feedback is being written for.
@@ -249,6 +249,7 @@ struct Editor {
     waiting: bool,
     problem: Option<SharedString>,
     roads: bool,
+    lights: bool,
     viewpoints: bool,
     edits: bool,
     labelled: bool,
@@ -520,6 +521,7 @@ impl Editor {
             waiting: false,
             problem: None,
             roads: false,
+            lights: false,
             viewpoints: true,
             edits: true,
             labelled: false,
@@ -717,6 +719,7 @@ impl Editor {
                 self.labelled,
                 self.bordered,
                 self.pinned,
+                self.lights,
             ],
             tiles: if self.bordered { self.session.online.news() } else { 0 },
             feedback: self.session.online.feedback_revision(),
@@ -761,6 +764,12 @@ impl Editor {
                 let (c, r) = overlay::center_of(&key.camera);
                 overlay::roads(&w, c, r.max(500.0), &mut view.lines, &mut view.flats);
             }
+            if self.lights {
+                let (c, r) = overlay::center_of(&key.camera);
+                overlay::lights(&w, c, r.max(500.0), &mut view.lines, &mut view.flats);
+                // From above, a lamp hides the light below it.
+                view.on_top = key.camera.flat.is_some();
+            }
             if self.edits {
                 overlay::fresh_edits(&w, &agents, 300, &mut view.lines);
             }
@@ -771,7 +780,7 @@ impl Editor {
                 let all = labels::read(&w).unwrap_or_default();
                 overlay::labelled(&all, &mut view.lines);
                 // Lines are all on top or none: from above, roofs would hide the outlines.
-                view.on_top = key.camera.flat.is_some();
+                view.on_top |= key.camera.flat.is_some();
             }
             if self.bordered {
                 overlay::tiles(&self.session.online.overview(), &key.camera, &mut view.lines);
@@ -882,6 +891,7 @@ impl Editor {
             on_map: self.map_shown(),
             mode: self.mode,
             roads: self.roads,
+            lights: self.lights,
         });
     }
 
@@ -1581,6 +1591,7 @@ impl Editor {
             3 => self.labelled = on,
             4 => self.bordered = on,
             5 => self.pinned = on,
+            6 => self.lights = on,
             _ => self.mode = if on { Mode::Collision } else { Mode::Game },
         }
         cx.notify();
@@ -1607,6 +1618,7 @@ impl Editor {
             self.labelled,
             self.bordered,
             self.pinned,
+            self.lights,
             self.mode == Mode::Collision,
         ];
         let memory = self.session.renderer.memory().map(|m| {
@@ -1631,7 +1643,7 @@ impl Editor {
                 }
             })
             .content(move |_, _, cx| {
-                let names = ["Roads", "Viewpoints", "Edits", "Labels", "Tiles", "Feedback", "Collision view"];
+                let names = ["Roads", "Viewpoints", "Edits", "Labels", "Tiles", "Feedback", "Lights", "Collision view"];
                 let layers = names.into_iter().enumerate().map(|(i, name)| {
                     let me = me.clone();
                     Checkbox::new(("layer", i))

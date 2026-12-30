@@ -46,6 +46,19 @@ The places themselves do belong in the map, marked correctly: the game parks its
 - Take the other fields from an entry nearby, and give each a `name` and an `oldId` that no other has.
 - When you move or remove places on the ground, change their entries as well.
 
+## Lights
+
+What gives light in reality has a light in the map, so that it shows where light comes from and where it goes. A light is an object of its own, beside the model of the lamp: a
+`SpotLight` for what shines to one side, a `PointLight` for what shines all around, such as a globe.
+
+- Put it where the light comes out: just below the head of a street lamp, not in its foot. A lamp with two heads has two lights.
+- Aim it as in reality, with `aim` of the tool `edit`: [0, 0, -1] is straight down. A street lamp or lantern does not shine upwards; a spot in the ground in front of a facade does.
+- `outerAngle` is how wide it shines and `innerAngle` its brightest part, in degrees from edge to edge. `range` is how far a SpotLight reaches, `radius` a PointLight, in metres.
+- Copy a light nearby of the same kind of lamp with `do: "copy"` and a `pos`: that takes over its direction and all its fields.
+- A lamp that shines already gets no second light: look for one first with `find` and `class: "SpotLight"`, or "PointLight".
+- When you move, turn or remove a lamp, do the same with its light.
+- Look at the result with `look` and `show: ["lights"]`: a cone shows where a light shines and how wide, a globe that it shines all around.
+
 ## Keep the map light
 
 Everybody downloads the map, and the card has to hold it.

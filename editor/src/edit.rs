@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use crate::build::{self, Cut};
 use crate::geom::{Caster, inside};
 use crate::labels;
+use crate::lights;
 use crate::model::{COLLISION_DETAIL, Draft, Object, Part, Shape, World, bounds, now};
 
 /// Which objects. All conditions given must hold.
@@ -178,6 +179,9 @@ pub struct Op {
     pub on_ground: bool,
     /// Degrees counter-clockwise from above. Removes any tilt.
     pub yaw: Option<f64>,
+    /// The direction in which a SpotLight shines, [x, y, z]: [0, 0, -1] is straight down, which a new one does by itself. How wide it
+    /// shines and how far are `fields`: outerAngle and innerAngle (the brightest part) in degrees from edge to edge, range in metres.
+    pub aim: Option<[f64; 3]>,
     /// Turn by this many degrees, keeping a tilt.
     pub turn: Option<f64>,
     /// [x, y, z] factors.
@@ -240,6 +244,9 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     if class == "DecalRoad" && like.is_none() {
         fields = serde_json::from_str(crate::assemble::ROAD)?;
     }
+    if class == lights::SPOT && like.is_none() {
+        fields = serde_json::from_str(lights::LAMP)?;
+    }
     let pos = match (op.pos, op.nodes.as_ref().and_then(|n| n.first())) {
         (Some(p), _) => p,
         (None, Some(n)) => [n[0], n[1], n[2]],
@@ -247,13 +254,13 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     };
     Ok(Object {
         id: 0,
+        rot: (class == lights::SPOT).then_some(lights::DOWN),
         class: class.into(),
         group: like.map_or("main/MissionGroup/generated/agents".into(), |o| {
             o.group.clone()
         }),
         name: String::new(),
         pos,
-        rot: None,
         scale: None,
         shape: None,
         nodes: vec![],
@@ -307,6 +314,15 @@ fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
     }
     if let Some(y) = op.yaw {
         o.set_yaw(y);
+    }
+    if let Some(to) = op.aim {
+        if *o.class != *lights::SPOT {
+            bail!("only a SpotLight takes `aim`: a PointLight shines all around, and other things turn with `yaw`");
+        }
+        if op.yaw.is_some() {
+            bail!("give `aim` or `yaw`, not both");
+        }
+        o.rot = Some(lights::aimed(to)?);
     }
     if let Some(t) = op.turn {
         o.rot = Some(times(
@@ -546,13 +562,17 @@ pub fn describe(world: &World, o: &Object) -> String {
     if (c - o.position()).truncate().length() > 5.0 {
         s += &format!(" (middle {:.0}, {:.0})", c.x, c.y);
     }
-    if o.rot.is_some() {
+    let light = lights::of(o);
+    if o.rot.is_some() && light.is_none() {
         s += &format!(" yaw {:.1}", o.yaw());
     }
     if let Some(k) = o.scale {
         s += &format!(" scale [{}, {}, {}]", k[0], k[1], k[2]);
     }
-    s += &format!(" size {:.1} m", r * 2.0);
+    s += &match light {
+        Some(l) => format!(" {}", l.describe()),
+        None => format!(" size {:.1} m", r * 2.0),
+    };
     if o.rev > 0 {
         s += &format!(" change {} by {}: {}", o.rev, o.by, o.why);
     }
@@ -1049,6 +1069,29 @@ mod tests {
             )],
         );
         assert_eq!(w.objects[&e.unwrap().added[0]].pos, [3.0, 3.0, 5.0]);
+    }
+
+    #[test]
+    fn a_light_shines_down_until_it_is_aimed() {
+        let mut w = world();
+        let add = |w: &mut World, v: Value| edit(w, "a", "", &[op(v)]).map(|e| e.added.first().copied());
+        let beam = |w: &World, id: u64| lights::of(&w.objects[&id]).unwrap().beam.unwrap();
+        let lamp = add(&mut w, json!({"do": "add", "class": "SpotLight", "pos": [3, 3, 9]})).unwrap().unwrap();
+        assert_eq!((beam(&w, lamp).to, beam(&w, lamp).outer), (Vec3::NEG_Z, 130.0));
+        let to_wall = json!({"do": "set", "which": {"ids": [lamp]}, "aim": [2, 0, 0], "fields": {"outerAngle": 40}});
+        add(&mut w, to_wall).unwrap();
+        assert!(beam(&w, lamp).to.distance(Vec3::X) < 1e-6);
+        assert!(describe(&w, &w.objects[&lamp]).contains("shines towards [1, 0, 0], 40 degrees wide, 24 m far"));
+
+        let aimed = |ids: u64, more: Value| {
+            let mut v = json!({"do": "set", "which": {"ids": [ids]}, "aim": [0, 0, -1]});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let post = add(&mut w, json!({"do": "add", "shape": "post", "pos": [3, 3, 6]})).unwrap().unwrap();
+        assert!(add(&mut w, aimed(post, json!({}))).is_err(), "a post does not shine");
+        assert!(add(&mut w, aimed(lamp, json!({"yaw": 5}))).is_err());
+        assert!(add(&mut w, aimed(lamp, json!({"aim": [0, 0, 0]}))).is_err());
     }
 
     #[test]

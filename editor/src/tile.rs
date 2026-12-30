@@ -1475,6 +1475,34 @@ mod tests {
     }
 
     #[test]
+    fn a_light_goes_with_the_tile_it_stands_in() {
+        use crate::lights;
+        let (from, to) = (Folder::new("light-from"), Folder::new("light-to"));
+        let mut w = world(&from);
+        let light = Object {
+            class: lights::SPOT.into(),
+            shape: None,
+            rot: Some(lights::aimed([0.3, 0.0, -1.0]).unwrap()),
+            extra: lights::LAMP.into(),
+            tile: None,
+            ..object("", 500.0, B)
+        };
+        let id = w.new_id();
+        w.commit("a", "", Draft { objects: vec![(id, Some(light))], ..Default::default() });
+        let tiles = store_all(&w, &from);
+        let lights_in = |place: Place| {
+            let mut new = World { level: "l".into(), ..Default::default() };
+            let one: Vec<_> = tiles.iter().filter(|t| t.0 == place).cloned().collect();
+            load(&mut new, &to, &one, &from.blobs());
+            new.objects.values().filter_map(|o| lights::of(o)).collect::<Vec<_>>()
+        };
+        assert!(lights_in(A).is_empty());
+        let (sent, came) = (lights::of(&w.objects[&id]).unwrap(), lights_in(B));
+        assert_eq!((came.len(), came[0].at, came[0].reach), (1, sent.at, sent.reach));
+        assert!(came[0].beam.unwrap().to.distance(sent.beam.unwrap().to) < 1e-6);
+    }
+
+    #[test]
     fn a_project_made_of_tiles_opens_again_with_all_of_it() {
         use crate::store::{PackWriter, Project};
         let (from, to) = (Folder::new("project-from"), Folder::new("project-to"));

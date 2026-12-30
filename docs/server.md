@@ -109,8 +109,8 @@ The manifest is JSON, compressed with zstd, stored as a blob like all others.
 
 - **outline**: the corners, for other programs; the editor computes them. `base` has none.
 - **packs**: SHA-256 -> `{"size", "raw", "shared"?}`: the files with the models, packed and unpacked size. `shared`: other tiles use it too.
-- **objects**: `{"id", "class", "group", "name"?, "pos", "rot"?, "scale"?, "shape"?, "nodes"?, "fields"}` in coordinates of the map. `rot` is the matrix M in
-  `world = M * point`, row by row, without scale. Ground, roads and all else that was cut on the borders stands at the origin of its tile (`Tile::origin`, whole metres), so that its points are small numbers.
+- **objects**: `{"id", "class", "group", "name"?, "pos", "rot"?, "scale"?, "shape"?, "nodes"?, "fields"}` in coordinates of the map. `rot` has the
+  x, y and z axis of the object as directions in the map, one after another, without scale. A light is an object of class `SpotLight`, which shines along its y axis, or `PointLight`. Ground, roads and all else that was cut on the borders stands at the origin of its tile (`Tile::origin`, whole metres), so that its points are small numbers.
 - **shapes**: name -> `{"blob", "at", "vertices", "indices", "parts", "collision_node"?, "billboard"?, "script"?}`. `blob` is one of `packs`; unpacked, the model starts at
   byte `at` with its points and then its indices, in columns.
 - **Points** are 24 bytes: position 3 x f32, normal 2 x i16 octahedral, uv 2 x f32; so six numbers of 32 bits. **Indices** are u32. Both are stored as columns: of every number the

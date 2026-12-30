@@ -1670,7 +1670,7 @@ mod tests {
                 {"material": "stone", "p": [0, 0, 0, 1, 0, 0, 0, 0, 3], "t": [0, 1, 2]}]}]}},
             "objects": [
                 {"shape": "art/generated/tile/post.dae", "pos": [5, 5, 1], "rot": [0, -1, 0, 1, 0, 0, 0, 0, 1]},
-                {"class": "SpotLight", "name": "tile_light", "pos": [5, 5, 4], "fields": {"range": 9}, "group": "lights"}],
+                {"class": "SpotLight", "name": "tile_light", "pos": [5, 5, 4], "rot": [1, 0, 0, 0, 0, 1, 0, -1, 0], "fields": {"range": 9}, "group": "lights"}],
             "roads": [{"nodes": [[0, 0, 1, 4], [50, 0, 1, 4]], "fields": {"oneWay": true}}]
         })
     }
@@ -1696,6 +1696,8 @@ mod tests {
         // Its x axis points north.
         assert_eq!(&post.rot.unwrap()[..3], [0.0, 1.0, 0.0]);
         assert!(post.extra.contains("Collision Mesh"));
+        let light = w.objects.values().find_map(|o| crate::lights::of(o)).unwrap();
+        assert_eq!(light.beam.unwrap().to, Vec3::NEG_Z, "as docs/build-file.md says");
         let top = w.shapes["art/generated/tile/post.dae"]
             .parts
             .iter()

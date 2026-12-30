@@ -1,9 +1,12 @@
 //! Lines and labels drawn over the world: roads, viewpoints of agents, fresh edits, object numbers.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 
 use crate::labels::{Label, Place};
-use crate::model::{World, now};
+use crate::lights;
+use crate::model::{Object, World, now};
 use crate::online::{Overview, Shown, color_of};
 use crate::parking;
 use crate::render::{Camera, Flat, Line, Picture, View};
@@ -95,6 +98,55 @@ fn parked(world: &World, around: Vec3, radius: f32, lines: &mut Vec<Line>, flats
         for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
             lines.push(line(from, to, [0.65, 0.1, 1.0, 0.95], 1.5));
         }
+    }
+}
+
+/// Lights in yellow: a cone in the direction and as wide as it shines, with the brightest part inside it, or a globe for what shines all
+/// around. Those that reach further are larger, but none is as large as its light: those of one street would cover each other.
+pub fn lights(
+    world: &World,
+    around: Vec3,
+    radius: f32,
+    lines: &mut Vec<Line>,
+    flats: &mut Vec<Flat>,
+) {
+    /// Tiles of others could have any number, and all of them must fit in one buffer of the card.
+    const MOST: usize = 20_000;
+    const CORNERS: usize = 16;
+    const COLOR: [f32; 3] = [1.0, 0.8, 0.05];
+    let colored = |alpha| [COLOR[0], COLOR[1], COLOR[2], alpha];
+    let edge = colored(0.95);
+    let ring = |middle: Vec3, a: Vec3, b: Vec3| -> [Vec3; CORNERS + 1] {
+        std::array::from_fn(|i| {
+            let (s, c) = (i as f32 / CORNERS as f32 * std::f32::consts::TAU).sin_cos();
+            middle + a * c + b * s
+        })
+    };
+    let near = |o: &&Arc<Object>| (o.position() - around).truncate().length() < radius;
+    let all = world.objects.values().filter(near).filter_map(|o| lights::of(o));
+    for light in all.take(MOST) {
+        let (at, long) = (light.at, (light.reach / 8.0).clamp(0.5, 5.0));
+        let Some(beam) = light.beam else {
+            let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| v * long / 2.0);
+            for (a, b) in [(x, y), (y, z), (z, x)] {
+                for w in ring(at, a, b).windows(2) {
+                    lines.push(line(w[0], w[1], edge, 1.5));
+                    flats.extend([at, w[0], w[1]].map(|v| Flat { pos: v.into(), color: colored(0.25) }));
+                }
+            }
+            continue;
+        };
+        let (a, b) = beam.to.any_orthonormal_pair();
+        for (degrees, alpha, spokes) in [(beam.outer, 0.15, 4), (beam.inner, 0.3, 0)] {
+            let (s, c) = (degrees.to_radians() / 2.0).sin_cos();
+            let rim = ring(at + beam.to * long * c, a * long * s, b * long * s);
+            lines.extend(rim.iter().step_by(CORNERS / 4).take(spokes).map(|p| line(at, *p, edge, 1.5)));
+            for w in rim.windows(2) {
+                lines.push(line(w[0], w[1], edge, 1.5));
+                flats.extend([at, w[0], w[1]].map(|v| Flat { pos: v.into(), color: colored(alpha) }));
+            }
+        }
+        lines.push(line(at, at + beam.to * long, edge, 3.0));
     }
 }
 
@@ -440,6 +492,44 @@ mod tests {
     use super::*;
     use shared::api::Claim;
     use shared::grid::Tile;
+
+    #[test]
+    fn a_light_is_drawn_to_the_side_it_shines() {
+        let mut w = World::default();
+        let light = |class: &str, x: f64, rot| Object {
+            id: 0,
+            class: class.into(),
+            group: "g".into(),
+            name: String::new(),
+            pos: [x, 0.0, 6.0],
+            rot,
+            scale: None,
+            shape: None,
+            nodes: vec![],
+            extra: lights::LAMP.into(),
+            tile: None,
+            rev: 0,
+            by: "".into(),
+            why: "".into(),
+            at: 0,
+        };
+        let heights = |w: &World| {
+            let (mut lines, mut flats) = (vec![], vec![]);
+            lights(w, Vec3::ZERO, 100.0, &mut lines, &mut flats);
+            let ends = lines.iter().flat_map(|l| [l.a[2], l.b[2]]);
+            assert_eq!(lines.is_empty(), flats.is_empty());
+            ends.fold(None, |m: Option<(f32, f32)>, z| Some(m.map_or((z, z), |(a, b)| (a.min(z), b.max(z)))))
+        };
+        let mut put = |o: Object| {
+            w.commit("a", "", crate::model::Draft { objects: vec![(1, Some(o))], ..Default::default() });
+            heights(&w)
+        };
+        assert_eq!(put(light(lights::SPOT, 0.0, Some(lights::DOWN))), Some((3.0, 6.0)));
+        let (low, high) = put(light(lights::POINT, 0.0, None)).unwrap();
+        assert!((low + high - 12.0).abs() < 1e-4 && low < 6.0, "as far up as down");
+        assert_eq!(put(light(lights::SPOT, 500.0, Some(lights::DOWN))), None, "too far away");
+        assert_eq!(put(light("TSStatic", 0.0, None)), None);
+    }
 
     #[test]
     fn a_tile_says_how_it_is_where_there_is_room() {

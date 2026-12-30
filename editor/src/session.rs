@@ -68,6 +68,7 @@ pub struct Eyes {
     pub aspect: f32,
     pub mode: Mode,
     pub roads: bool,
+    pub lights: bool,
     /// False while the agents fill the window and this is where the map was left.
     pub on_map: bool,
 }

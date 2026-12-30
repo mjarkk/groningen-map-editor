@@ -19,6 +19,7 @@ pub mod join;
 pub mod labels;
 pub mod level;
 pub mod library;
+pub mod lights;
 pub mod limits;
 pub mod mcp;
 pub mod memory;

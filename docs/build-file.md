@@ -75,6 +75,7 @@ level and `simplify` the versions for far away are made. `collision` is a simple
 `{"shape": "art/...dae", "pos": [x, y, z], "yaw": 90}` with a shape of the file or the project, or
 `{"class": "SpotLight", "name": "lamp_1", "pos": [x, y, z], "fields": {"range": 20}}` for any other BeamNG class.
 
+- A `SpotLight` shines along its own y axis, so without `rot` to the north: `"rot": [1, 0, 0, 0, 0, 1, 0, -1, 0]` is straight down.
 - `yaw` in degrees counter-clockwise, or `rot`: the rows of the matrix M in `world = M * point`, without scale. `scale`: `[x, y, z]`.
 - `collision`: `"mesh"`, `"simple"` (its collision shape) or `"none"`. Default, like all other fields: as most copies of that shape
   in the project.

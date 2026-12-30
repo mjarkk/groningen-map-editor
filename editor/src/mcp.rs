@@ -45,7 +45,7 @@ use crate::model::{Draft, Material, Object, World, now};
 use crate::overlay;
 use crate::render::{Camera, Mode, Picture, View};
 use crate::online;
-use crate::session::{BuildFile, Session};
+use crate::session::{BuildFile, Eyes, Session};
 
 pub const PORT: u16 = 47820;
 
@@ -54,7 +54,7 @@ A live 3D map of the Dutch city of Groningen, made by several people, each with 
 visible at once in this copy of the map, and `look` shows it in milliseconds. Work in short loops: look, edit, look again, `check` the area.
 Coordinates are metres: x east, y north, z up. Always pass the same short `agent` name of your own (subagents: one each); \
 it is how the others and the person at the window see who does what.
-Read `rules` before your first change: it says what belongs in the map and what does not, such as labels, cars and parking places.
+Read `rules` before your first change: it says what belongs in the map and what does not, such as labels, cars, parking places and lights.
 The map is divided into tiles of about 734 x 732 m. You can look everywhere, but change only what lies in tiles that your person has claimed; \
 an edit elsewhere is refused and says which tile it is in. `tiles` shows them, claims, and publishes. Claim only what your task needs, because \
 nobody else can work there meanwhile: at most 10 at once, and they end after an hour in which you do nothing. What you do reaches the others \
@@ -166,6 +166,8 @@ struct Above {
 enum Show {
     /// AI roads: blue one-way with arrows, green two-way. And every entry of `parkingSpots` in purple.
     Roads,
+    /// Every SpotLight and PointLight in yellow: a cone in the direction and as wide as it shines, or a globe for what shines all around.
+    Lights,
     /// Viewpoints of the other agents.
     Agents,
     /// Boxes around what was edited in the last ten minutes.
@@ -562,7 +564,7 @@ fn tools() -> Vec<Tool> {
         tool("look", "A picture of the map as it is now, from any place. Costs milliseconds, so look often.".into(), schema::<LookArgs>(), true),
         tool("pick", "What is at a pixel of your last picture, or at a place: object, shape, material, position, slope.".into(), schema::<PickArgs>(), true),
         tool("find", "List objects by place, shape, class, group, material, agent or change.".into(), schema::<FindArgs>(), true),
-        tool("edit", "Add, copy, set or delete objects, one or thousands at a time, including AI roads.".into(), schema::<EditArgs>(), false),
+        tool("edit", "Add, copy, set or delete objects, one or thousands at a time, including AI roads and lights.".into(), schema::<EditArgs>(), false),
         tool("shapes", "Search models that can be placed, or read one, including its script.".into(), schema::<ShapesArgs>(), true),
         tool("shape", format!("Make or replace a model with a Lua script, and place it.\n{SCRIPT_HELP}").into(), schema::<ShapeArgs>(), false),
         tool("cut", "Take part of the ground, a road or a building out of the merged pieces, as an object or to delete it.".into(), schema::<CutArgs>(), false),
@@ -1574,10 +1576,10 @@ fn look(s: &Session, a: LookArgs) -> Answer {
     let (mut numbers, mut named) = (vec![], vec![]);
     {
         let w = world.read();
-        let roads =
-            eyes.is_some_and(|e| e.roads) && !a.show.iter().any(|s| matches!(s, Show::Roads));
+        let of_person = |e: Eyes| [e.roads.then_some(&Show::Roads), e.lights.then_some(&Show::Lights)];
+        let of_person = eyes.into_iter().flat_map(of_person).flatten();
         let mut shown = vec![];
-        for show in roads.then_some(&Show::Roads).into_iter().chain(&a.show) {
+        for show in of_person.chain(&a.show) {
             // Asked twice, drawn once.
             if shown.contains(&std::mem::discriminant(show)) {
                 continue;
@@ -1587,6 +1589,12 @@ fn look(s: &Session, a: LookArgs) -> Answer {
                 Show::Roads => {
                     let (c, r) = overlay::center_of(&camera);
                     overlay::roads(&w, c, r, &mut view.lines, &mut view.flats);
+                }
+                Show::Lights => {
+                    let (c, r) = overlay::center_of(&camera);
+                    overlay::lights(&w, c, r, &mut view.lines, &mut view.flats);
+                    // From above, a lamp hides the light below it.
+                    view.on_top = camera.flat.is_some();
                 }
                 Show::Agents => {
                     let others: Vec<_> = s
@@ -1621,7 +1629,7 @@ fn look(s: &Session, a: LookArgs) -> Answer {
         }
         // From above, roofs would hide the outlines.
         let outlined = asked.is_some() || a.show.iter().any(|s| matches!(s, Show::Labels | Show::Feedback));
-        view.on_top = outlined && camera.flat.is_some();
+        view.on_top |= outlined && camera.flat.is_some();
     }
     let photo = a
         .photo
