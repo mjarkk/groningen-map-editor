@@ -87,14 +87,18 @@ fn place(c: Corner) -> vec3f {
 const HAZE = vec3f(0.50, 0.70, 0.96);
 const SUN = vec3f(3.1, 2.75, 2.15);
 
+// Off for surfaces of which the picture has no holes. A card that knows this draws nothing that is hidden.
+override HOLES: bool = true;
+
 fn has(flag: u32) -> bool { return (u32(surface.factors.w) & flag) != 0u; }
 
 fn opacity_at(uv: vec2f) -> f32 {
-    let opacity = textureSample(opacity_map, smooth_, uv).x;
-    let detail = textureSample(detail_opacity_map, smooth_, uv * surface.detail_scale.xy).x;
     var alpha = surface.color.a;
-    if has(8u) { alpha *= opacity; }
-    if has(128u) { alpha *= saturate(1.0 + (detail * 2.0 - 1.0) * surface.detail_strength.z); }
+    if has(8u) { alpha *= textureSample(opacity_map, smooth_, uv).x; }
+    if has(128u) {
+        let detail = textureSample(detail_opacity_map, smooth_, uv * surface.detail_scale.xy).x;
+        alpha *= saturate(1.0 + (detail * 2.0 - 1.0) * surface.detail_strength.z);
+    }
     return alpha;
 }
 
@@ -136,23 +140,26 @@ fn finish(color: vec3f, world: vec3f) -> vec3f {
 
 @fragment fn mesh_fragment(f: Fragment, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let clay = view.size.z == 1.0;
-    // Sampled before any branch: derivatives are undefined inside one.
-    let base = textureSample(base_map, smooth_, f.uv);
-    let bump = textureSample(normal_map, smooth_, f.uv).xy;
-    let rough_texel = textureSample(rough_map, smooth_, f.uv).x;
-    let detail = textureSample(detail_map, smooth_, f.uv * surface.detail_scale.xy).rgb;
-    let detail_rough = textureSample(detail_rough_map, smooth_, f.uv * surface.detail_scale.xy).x;
-    let metal_texel = textureSample(metal_map, smooth_, f.uv).x;
-    let coat_texel = textureSample(coat_map, smooth_, f.uv).x;
+    // Sampled before any branch that depends on the pixel: derivatives are undefined inside one. Most surfaces have two or three of
+    // these, and looking at the others would take as long as at real ones.
+    var base = vec3f(1.0); var bump = vec2f(0.5); var detail = vec3f(0.5);
+    var rough_texel = 1.0; var detail_rough = 0.5; var metal_texel = 1.0; var coat_texel = 1.0;
+    if has(1u) { base = textureSample(base_map, smooth_, f.uv).rgb; }
+    if has(2u) { bump = textureSample(normal_map, smooth_, f.uv).xy; }
+    if has(4u) { rough_texel = textureSample(rough_map, smooth_, f.uv).x; }
+    if has(32u) { detail = textureSample(detail_map, smooth_, f.uv * surface.detail_scale.xy).rgb; }
+    if has(64u) { detail_rough = textureSample(detail_rough_map, smooth_, f.uv * surface.detail_scale.xy).x; }
+    if has(256u) { metal_texel = textureSample(metal_map, smooth_, f.uv).x; }
+    if has(512u) { coat_texel = textureSample(coat_map, smooth_, f.uv).x; }
     let alpha = opacity_at(f.uv);
     let dx = dpdx(f.world); let dy = dpdy(f.world);
     let ux = dpdx(f.uv); let uy = dpdy(f.uv);
 
-    if surface.factors.z >= 0.0 && alpha < surface.factors.z { discard; }
+    if HOLES && surface.factors.z >= 0.0 && alpha < surface.factors.z { discard; }
 
     // The same mix as defaultMat.hlsl of the game.
     var texel = vec3f(1.0);
-    if has(1u) { texel = base.rgb; }
+    if has(1u) { texel = base; }
     if has(32u) { texel = saturate(texel + (detail * 2.0 - 1.0) * surface.detail_strength.x); }
     var albedo = surface.color.rgb * texel;
     if clay { albedo = vec3f(0.55); }
@@ -224,7 +231,7 @@ fn finish(color: vec3f, world: vec3f) -> vec3f {
 }
 @fragment fn shadow_fragment(f: Fragment) {
     let alpha = opacity_at(f.uv);
-    if surface.factors.z >= 0.0 && alpha < surface.factors.z { discard; }
+    if HOLES && surface.factors.z >= 0.0 && alpha < surface.factors.z { discard; }
 }
 
 struct SkyOut { @builtin(position) clip: vec4f, @location(0) at: vec2f };

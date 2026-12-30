@@ -651,6 +651,7 @@ fn picture_part(p: &Picture, part: [f32; 4]) -> Picture {
             .copied()
             .collect(),
         stats: p.stats.clone(),
+        rev: p.rev,
     }
 }
 
@@ -1693,16 +1694,9 @@ fn look(s: &Session, a: LookArgs) -> Answer {
 /// First thing in the way of a ray.
 pub(crate) fn first_hit(w: &World, from: Vec3, dir: Vec3) -> Option<Hit> {
     // A ray from a low camera crosses many pieces: look nearby first.
-    [80.0, 600.0, 4000.0].into_iter().find_map(|far| {
-        let flat = Vec3::new(dir.x, dir.y, 0.0).length() * far;
-        let middle = from + dir * far / 2.0;
-        Caster::around(w, middle.x, middle.y, flat / 2.0 + 0.5, |_| true).cast(
-            from,
-            dir,
-            far,
-            |_| true,
-        )
-    })
+    [80.0, 600.0, 4000.0]
+        .into_iter()
+        .find_map(|far| Caster::first(w, from, dir, far))
 }
 
 /// Where the camera is, what its middle points at and which objects fill the picture.

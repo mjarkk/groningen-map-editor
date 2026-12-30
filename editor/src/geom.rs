@@ -165,10 +165,7 @@ impl Bvh {
         let mut stack = vec![0usize];
         while let Some(i) = stack.pop() {
             let n = &self.nodes[i];
-            let (a, b) = ((n.min - from) * inv, (n.max - from) * inv);
-            let enter = a.min(b).max_element().max(0.0);
-            // NaN (ray inside a flat box's plane) must count as a hit.
-            if enter > a.max(b).min_element().min(far) * 1.000_01 + 1e-6 {
+            if enters(n.min, n.max, from, inv, far).is_none() {
                 continue;
             }
             if n.count == 0 {
@@ -186,6 +183,15 @@ impl Bvh {
         }
         best
     }
+}
+
+/// How far along a ray a box begins, None when the ray misses it. `inv` is one divided by the direction.
+fn enters(min: Vec3, max: Vec3, from: Vec3, inv: Vec3, far: f32) -> Option<f32> {
+    let (a, b) = ((min - from) * inv, (max - from) * inv);
+    let enter = a.min(b).max_element().max(0.0);
+    // NaN (ray inside a flat box's plane) must count as a hit.
+    let misses = enter > a.max(b).min_element().min(far) * 1.000_01 + 1e-6;
+    (!misses).then_some(enter)
 }
 
 fn hit_triangle(from: Vec3, dir: Vec3, t: &[Vec3; 3]) -> Option<f32> {
@@ -236,15 +242,12 @@ impl Caster {
         radius: f32,
         keep: impl Fn(&Object) -> bool,
     ) -> Self {
-        let items: Vec<_> = world
-            .objects
-            .values()
-            .filter(|o| o.shape.is_some() && keep(o))
+        let shown = world.around(x, y, radius).into_iter().filter(|o| o.shape.is_some() && keep(o));
+        let items: Vec<_> = shown
             .filter_map(|o| {
                 let shape = world.shape_of(o)?;
                 let (c, r) = world.sphere(o);
-                ((c.x - x).hypot(c.y - y) <= r + radius)
-                    .then(|| (o.clone(), shape.clone(), o.transform().inverse(), c, r))
+                Some((o.clone(), shape.clone(), o.transform().inverse(), c, r))
             })
             .collect();
         let items = items
@@ -260,6 +263,43 @@ impl Caster {
         Self {
             items: items.collect(),
         }
+    }
+
+    /// The first thing in the way of one ray. Preparing a shape takes long and a ray over the roofs passes hundreds, so they get
+    /// their turn from near to far, and those behind the hit get none. Large flat pieces have a sphere that reaches the sky:
+    /// their box tells better where the ray meets them.
+    pub fn first(world: &World, from: Vec3, dir: Vec3, far: f32) -> Option<Hit> {
+        let dir = dir.normalize();
+        let mut passed: Vec<_> = world
+            .along(from, dir, far)
+            .into_iter()
+            .filter_map(|o| {
+                let shape = world.shape_of(o)?;
+                let inverse = o.transform().inverse();
+                let (lf, ld) = (inverse.transform_point3(from), inverse.transform_vector3(dir));
+                let start = enters(shape.min, shape.max, lf, ld.recip(), far)?;
+                Some((start, o, shape, inverse))
+            })
+            .collect();
+        passed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<Hit> = None;
+        for (start, object, shape, inverse) in passed {
+            let far = best.as_ref().map_or(far, |b| b.distance);
+            if start > far {
+                break;
+            }
+            let (center, radius) = world.sphere(object);
+            let item = Item {
+                lookup: shape.lookup.get(shape),
+                object: object.clone(),
+                shape: shape.clone(),
+                inverse,
+                center,
+                radius,
+            };
+            best = Self { items: vec![item] }.cast(from, dir, far, |_| true).or(best);
+        }
+        best
     }
 
     pub fn cast(
@@ -329,7 +369,7 @@ pub fn inside(polygon: &[[f32; 2]], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Part, Vertex};
+    use crate::model::{Draft, Part, Vertex};
 
     #[test]
     fn ray_finds_the_nearest_of_many_triangles() {
@@ -362,6 +402,62 @@ mod tests {
             b.cast(&s, Vec3::new(30., 0.2, 55.5), -Vec3::Z, 1e9)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_first_hit_is_the_nearest_of_all() {
+        let plate = |name: &str, half: f32| {
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+            let vertices = corners.map(|(x, y)| Vertex { pos: [x * half, y * half, 0.0], ..Default::default() });
+            let part = Part {
+                node: "a".into(),
+                detail: 2,
+                material: "m".into(),
+                first_vertex: 0,
+                vertex_count: 4,
+                first_index: 0,
+                index_count: 6,
+            };
+            let indices = vec![0, 1, 2, 0, 2, 3];
+            let shape = Shape::new(name.into(), vec![part], vertices.to_vec(), indices, false, None, None);
+            (name.into(), Some(shape))
+        };
+        let mut world = World::default();
+        let object = |id: u64, shape: &str, pos: [f64; 3]| {
+            let o = Object {
+                id,
+                class: "TSStatic".into(),
+                group: "".into(),
+                name: String::new(),
+                pos,
+                rot: None,
+                scale: None,
+                shape: Some(shape.into()),
+                nodes: vec![],
+                extra: String::new(),
+                tile: None,
+                rev: 0,
+                by: "".into(),
+                why: "".into(),
+                at: 0,
+            };
+            (id, Some(o))
+        };
+        // The ground reaches far above the camera with its sphere, and the roof lies between them.
+        let draft = Draft {
+            shapes: vec![plate("ground", 300.0), plate("roof", 4.0)],
+            objects: vec![object(1, "ground", [0.0; 3]), object(2, "roof", [0.0, 0.0, 9.0]), object(3, "roof", [60.0, 0.0, 9.0])],
+            ..Default::default()
+        };
+        world.commit("a", "", draft);
+        for (x, y, dir) in [(1.0, 0.5, -Vec3::Z), (20.0, 0.5, -Vec3::Z), (1.0, 0.5, Vec3::Z), (21.0, 0.0, Vec3::new(1.0, 0.0, -1.0))] {
+            let from = Vec3::new(x, y, 50.0);
+            let of = |h: Option<Hit>| h.map(|h| (h.object, h.pos));
+            let all = Caster::around(&world, x, y, 1000.0, |_| true).cast(from, dir, 500.0, |_| true);
+            assert_eq!(of(Caster::first(&world, from, dir, 500.0)), of(all));
+        }
+        let down = |x: f32| Caster::first(&world, Vec3::new(x, 0.5, 50.0), -Vec3::Z, 500.0).map(|h| h.object);
+        assert_eq!((down(1.0), down(20.0), down(900.0)), (Some(2), Some(1), None));
     }
 
     #[test]

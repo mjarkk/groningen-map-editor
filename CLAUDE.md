@@ -22,6 +22,8 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `feedback.rs` what people think of places: it is on the server and in no tile, shows only from close by, and has filters for the MCP tool `feedback`. `ui/feedback.rs` reads
     and leaves it in the window
   - `library.rs` where the program keeps the map, the files of the tiles and the token
+  - `cells.rs` things in squares of the map, so that looking for them takes no longer when the map grows; the renderer has one of its own, and
+    `near.rs` the one of a world: use `World::around` and `World::along`, never all objects, for what is near a place
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
 - `docs/rules.md` what belongs in the map. It is built into the program: the MCP tool `rules` gives it to agents, so a changed rule reaches them with the next release.
 - From before: `model.rs` world, objects, shapes, changes and undo; `store.rs` project folder on disk; `session.rs` the open project and agents; `mcp.rs` the tools;
@@ -69,6 +71,10 @@ went in.
 
 After a change in what the window shows or does, look at it with the skill `check-window` (Linux): it runs the window on a screen that nobody sees, clicks and types in it,
 and takes pictures.
+
+How long pictures of a real map take: the ignored test `how_long_pictures_of_a_real_map_take` in `render/gpu.rs`, with `GME_BENCH` as the folder of a copy of the map. It
+measures what the program does before the card starts, on the processor and never on the real card, and with `GME_BENCH_DRAW` and `GME_BENCH_PICTURES` it keeps the pictures, to
+compare before and after a change. Compare only what ran at the same time: other programs make it twice as slow.
 
 To try the editor with a server: start one that keeps its files in a folder (server/README.md), and give each person an `XDG_DATA_HOME` and `XDG_CONFIG_HOME` of their own,
 `GME_SERVER` with the address of the server, and `AGENTIC_PORT`. `serve map <port>` runs without a window; the first time it takes the token from `GME_TOKEN`.

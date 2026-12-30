@@ -29,11 +29,7 @@ pub fn roads(
     lines: &mut Vec<Line>,
     flats: &mut Vec<Flat>,
 ) {
-    for o in world.objects.values().filter(|o| o.nodes.len() > 1) {
-        let (c, r) = world.sphere(o);
-        if (c - around).truncate().length() > r + radius {
-            continue;
-        }
+    for o in world.around(around.x, around.y, radius).into_iter().filter(|o| o.nodes.len() > 1) {
         let one_way = o.field("oneWay").is_some_and(|v| v.as_bool() == Some(true));
         let color = if one_way {
             [0.05, 0.35, 1.0, 0.45]
@@ -123,7 +119,8 @@ pub fn lights(
         })
     };
     let near = |o: &&Arc<Object>| (o.position() - around).truncate().length() < radius;
-    let all = world.objects.values().filter(near).filter_map(|o| lights::of(o));
+    let all = world.around(around.x, around.y, radius);
+    let all = all.into_iter().filter(near).filter_map(|o| lights::of(o));
     for light in all.take(MOST) {
         let (at, long) = (light.at, (light.reach / 8.0).clamp(0.5, 5.0));
         let Some(beam) = light.beam else {

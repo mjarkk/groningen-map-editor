@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -193,6 +193,24 @@ pub fn read(world: &World) -> Result<Vec<Label>> {
     };
     serde_json::from_slice(&file.bytes()?)
         .with_context(|| format!("{FILE} is damaged; `history` can undo the change that did it"))
+}
+
+/// For the window, which asks for every picture. None when they cannot be read.
+pub fn known(world: &World) -> Option<Arc<Vec<Label>>> {
+    static LAST: Mutex<Option<(String, Arc<Vec<Label>>)>> = Mutex::new(None);
+    let Some(file) = world.files.get(FILE) else {
+        return Some(Arc::default());
+    };
+    let version = file.version();
+    let mut last = LAST.lock();
+    if let Some((of, known)) = &*last
+        && *of == version
+    {
+        return Some(known.clone());
+    }
+    let new = Arc::new(read(world).ok()?);
+    *last = Some((version, new.clone()));
+    Some(new)
 }
 
 /// The one of that name, or the only one with it in its name.

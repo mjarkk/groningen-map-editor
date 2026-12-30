@@ -1,20 +1,21 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec3};
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use super::card::Card;
-use super::scene::{Batch, Instance, Scene};
+use super::parts::{PartFacts, corners, is_short, ranges};
+use super::scene::{Batch, FLAGS, Instance, Level, NONE, Scene};
 use super::texture::{Loaded, TextureFile, upload};
 use super::{Camera, Flat, Line, Mode, Picture, Stats, View};
-use crate::model::{Fnv, Material, Part, Shape, Vertex, World};
+use crate::model::{Material, Shape, Vertex, World};
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -23,10 +24,14 @@ const SHADOW_SIZE: u32 = 2048;
 /// Uploads go through memory of the card too, so they are finished in portions: small ones when there is little room, because each
 /// of them takes a wait for the card.
 const PORTIONS: std::ops::Range<u64> = 16 << 20..128 << 20;
+/// For an agent they are smaller, because the person may have to wait for one.
+const PORTION_AGENT: u64 = 32 << 20;
 /// When the memory does not suffice, textures get up to so many times half their size.
 const COARSEST: u32 = 5;
 /// Width of pictures that may be a chart of single colours.
 const CHART: f32 = 256.0;
+/// So many parts are recorded in one piece.
+const PIECE: usize = 1000;
 /// And then models are drawn as simple as from so many times their distance.
 const SIMPLEST: f32 = 1.0 / 8.0;
 
@@ -45,90 +50,156 @@ struct ViewData {
 
 /// One level of detail of a shape: from far away only the simplest one is on the card.
 struct LoadedLevel {
-    /// See `content`. Keeping the shape itself would keep every version that was ever edited in memory.
-    content: u64,
     /// The points, then the indices of 32 bits, then those of 16.
     buffer: wgpu::Buffer,
-    /// Where the indices of 32 and of 16 bits begin.
+    /// Where the indices of 32 and of 16 bits begin, and the end.
     long: u64,
     short: u64,
+    end: u64,
     parts: Vec<LoadedPart>,
-    bytes: u64,
-    used: Instant,
 }
 
 struct LoadedPart {
-    material: String,
+    material: u32,
     first_vertex: i32,
     first_index: u32,
     count: u32,
     short: bool,
 }
 
-/// What decides how large the textures of a part must be.
-struct PartFacts {
-    min: Vec3,
-    max: Vec3,
-    /// Metres that one repeat of the texture covers.
-    metres: f32,
-    /// Has triangles that take one colour from the picture.
-    single: bool,
-}
-
 struct LoadedTexture {
     view: wgpu::TextureView,
-    bytes: u64,
     /// So many of the largest versions were left out.
     skipped: u32,
-    used: Mutex<Instant>,
 }
 
 struct LoadedMaterial {
     material: Arc<Material>,
     group: wgpu::BindGroup,
-    /// 0 to 3: +1 for two-sided, +2 for translucent.
+    /// Which of `Gpu::mesh`.
     pipeline: usize,
     textures: Vec<Arc<LoadedTexture>>,
 }
 
-type LevelKey = (Arc<str>, i32);
-/// Path in the level, and whether it holds colours.
-type TextureKey = (Arc<str>, bool);
-
-/// What one picture needs.
-#[derive(Default)]
-struct Needs {
-    levels: HashMap<LevelKey, Arc<Shape>>,
-    /// Texels across beyond which nobody sees a difference, and whether it may be a chart of single colours.
-    textures: HashMap<TextureKey, (f32, bool)>,
-    materials: HashMap<String, (Arc<Material>, Maps)>,
+/// Something on the card.
+struct Kept<T> {
+    what: T,
+    bytes: u64,
+    used: Instant,
+    /// The last picture for the window that it was in.
+    shown: u32,
 }
 
-/// The textures of a material in the order of the shader, as far as they are in the project.
-type Maps = [Option<TextureKey>; 9];
-/// What the shader calls them.
-const FLAGS: [i32; 9] = [1, 2, 4, 8, 32, 64, 128, 256, 512];
-const DETAILS: std::ops::Range<usize> = 4..7;
+/// Things of one sort on the card, by their numbers in the scene.
+struct Table<T> {
+    list: Vec<Option<Kept<T>>>,
+    bytes: u64,
+}
 
-fn maps(world: &World, m: &Material) -> Maps {
-    let color = |p| (p, true);
-    let data = |p| (p, false);
-    [
-        color(&m.base),
-        data(&m.normal),
-        data(&m.roughness_map),
-        data(&m.opacity),
-        data(&m.details[0]),
-        data(&m.details[1]),
-        data(&m.details[2]),
-        data(&m.metallic_map),
-        data(&m.coat_map),
-    ]
-    // The game's own files are not in the project; those surfaces show their plain colour.
-    .map(|(path, color)| Some((world.local_path(path.as_ref()?)?.into(), color)))
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self { list: vec![], bytes: 0 }
+    }
+}
+
+impl<T> Table<T> {
+    fn get(&self, number: u32) -> Option<&Kept<T>> {
+        self.list.get(number as usize)?.as_ref()
+    }
+
+    fn put(&mut self, number: u32, new: Kept<T>) {
+        self.remove(number);
+        let at = number as usize;
+        if self.list.len() <= at {
+            self.list.resize_with(at + 1, || None);
+        }
+        self.bytes += new.bytes;
+        self.list[at] = Some(new);
+    }
+
+    fn remove(&mut self, number: u32) -> bool {
+        let old = self.list.get_mut(number as usize).and_then(Option::take);
+        self.bytes -= old.as_ref().map_or(0, |o| o.bytes);
+        old.is_some()
+    }
+
+    /// Everything goes that was in no picture since then.
+    fn remove_older(&mut self, since: Instant) {
+        for number in 0..self.list.len() as u32 {
+            if self.get(number).is_some_and(|k| k.used < since) {
+                self.remove(number);
+            }
+        }
+    }
+}
+
+/// What one picture needs, by number and each once.
+struct Needs {
+    /// Kind, and which of its levels.
+    levels: Vec<(usize, usize)>,
+    materials: Vec<u32>,
+    /// Texels across beyond which nobody sees a difference, and whether it may be a chart of single colours.
+    textures: Vec<(u32, f32, bool)>,
+    /// Which of these are listed; for textures where, counted from one.
+    has_level: Vec<bool>,
+    has_material: Vec<bool>,
+    texture_at: Vec<u32>,
+}
+
+impl Needs {
+    fn of(scene: &Scene) -> Self {
+        Self {
+            levels: vec![],
+            materials: vec![],
+            textures: vec![],
+            has_level: vec![false; scene.level_numbers()],
+            has_material: vec![false; scene.surfaces.len()],
+            texture_at: vec![0; scene.textures.len()],
+        }
+    }
+
+    /// Lists what these batches need. The facts of their parts are known.
+    fn add(&mut self, scene: &Scene, batches: &[Batch], camera: &Camera, height: f32) {
+        // Metres that a pixel covers, one metre from the eye.
+        let pixel = 2.0 * (camera.fov.to_radians() / 2.0).tan() / height;
+        for b in batches {
+            let level = &scene.kinds[b.kind].levels[b.level];
+            if !std::mem::replace(&mut self.has_level[level.id as usize], true) {
+                self.levels.push((b.kind, b.level));
+            }
+            let single = (b.count == 1).then(|| b.xf.inverse().transform_point3(camera.eye));
+            for ((_, material), facts) in level.parts.iter().zip(level.facts.iter().flatten()) {
+                let per_pixel = match camera.flat {
+                    Some(h) => h / height,
+                    None => {
+                        let near = single.map_or(b.near, |local| facts.distance(&b.xf, local, camera.eye));
+                        near.max(0.3) * pixel
+                    }
+                };
+                if !std::mem::replace(&mut self.has_material[*material as usize], true) {
+                    self.materials.push(*material);
+                }
+                let surface = &scene.surfaces[*material as usize];
+                for (nth, texture) in surface.maps.iter().enumerate() {
+                    if *texture == NONE {
+                        continue;
+                    }
+                    let want = facts.metres / surface.repeats(nth) / per_pixel;
+                    let at = &mut self.texture_at[*texture as usize];
+                    if *at == 0 {
+                        self.textures.push((*texture, 0.0, false));
+                        *at = self.textures.len() as u32;
+                    }
+                    let known = &mut self.textures[*at as usize - 1];
+                    (known.1, known.2) = (known.1.max(want), known.2 || facts.single);
+                }
+            }
+        }
+    }
 }
 
 struct Target {
+    used: Instant,
     size: (u32, u32),
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -142,8 +213,11 @@ pub struct Gpu {
     view_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
-    mesh: [wgpu::RenderPipeline; 4],
-    shadow: wgpu::RenderPipeline,
+    /// +1 for two-sided, +2 for translucent. The last two are the first two for surfaces with holes: the card has to look at the
+    /// picture before it knows whether something is there, so it cannot leave out what is hidden.
+    mesh: [wgpu::RenderPipeline; 6],
+    /// For surfaces with holes, and for all others.
+    shadow: [wgpu::RenderPipeline; 2],
     sky: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     /// Behind things, and on top of everything.
@@ -155,18 +229,41 @@ pub struct Gpu {
     shadow_layers: [wgpu::TextureView; 2],
     white: Arc<LoadedTexture>,
     missing: Arc<LoadedTexture>,
-    levels: HashMap<LevelKey, LoadedLevel>,
-    /// With their `content`.
-    facts: HashMap<LevelKey, (u64, Vec<PartFacts>)>,
-    textures: HashMap<TextureKey, Arc<LoadedTexture>>,
-    /// None for files that cannot be read.
-    files: HashMap<Arc<str>, Option<Arc<TextureFile>>>,
-    materials: HashMap<String, LoadedMaterial>,
-    target: Option<Target>,
+    levels: Table<LoadedLevel>,
+    textures: Table<Arc<LoadedTexture>>,
+    materials: Vec<Option<LoadedMaterial>>,
+    /// By the numbers of the textures: None before the first look, and in it None for files that cannot be read.
+    files: Vec<Option<Option<Arc<TextureFile>>>>,
+    /// Own threads: those that everything shares can be busy for a second with work of an agent.
+    workers: rayon::ThreadPool,
+    /// How many pictures the window got, and when it got the last one.
+    shown: (u32, Instant),
+    /// For agents and for the window: their sizes differ, and their pictures take turns.
+    targets: [Option<Target>; 2],
     scene: Scene,
     scene_of: Option<(usize, PathBuf)>,
     trouble: Arc<Mutex<Option<String>>>,
     lost: Arc<AtomicBool>,
+    /// How many milliseconds each part of the work for the last picture took.
+    #[cfg(test)]
+    times: Mutex<Vec<(&'static str, f32)>>,
+    #[cfg(test)]
+    last: Mutex<Option<Instant>>,
+    /// Stops before the card draws.
+    #[cfg(test)]
+    dry: bool,
+}
+
+macro_rules! phase {
+    ($me:ident, $name:expr) => {
+        #[cfg(test)]
+        {
+            let now = Instant::now();
+            if let Some(last) = $me.last.lock().replace(now) {
+                $me.times.lock().push(($name, (now - last).as_secs_f32() * 1000.0));
+            }
+        }
+    };
 }
 
 fn sun() -> Vec3 {
@@ -194,6 +291,29 @@ const FLAT: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
     attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
 };
 
+/// Part of what one pass draws.
+struct Piece<'a> {
+    /// Of a shadow map, not of the picture.
+    shadow: bool,
+    pipeline: &'a wgpu::RenderPipeline,
+    batches: &'a [Batch],
+    /// Where the instances of these batches begin.
+    base: u32,
+    /// Numbers of a batch and a part.
+    list: &'a [(u32, u32)],
+    /// Without them only where something is.
+    materials: bool,
+}
+
+/// For whom a picture is, and what is left for it.
+pub struct Turn<'a> {
+    pub for_window: bool,
+    /// How many bytes of the card this program may have, and how many it has.
+    pub memory: &'a dyn Fn() -> (u64, u64),
+    /// Whether to stop loading for now, because somebody else goes first.
+    pub hurry: &'a dyn Fn() -> bool,
+}
+
 struct Recipe<'a> {
     vertex: &'a str,
     fragment: &'a str,
@@ -203,6 +323,8 @@ struct Recipe<'a> {
     depth: wgpu::CompareFunction,
     write: bool,
     shadow: bool,
+    /// Has holes where its picture is transparent.
+    holes: bool,
 }
 
 impl Gpu {
@@ -296,7 +418,9 @@ impl Gpu {
                 &view_layout
             };
             let groups = [Some(first), Some(&material_layout)];
-            let textured = r.shadow || r.vertex == "mesh_vertex";
+            let solid = r.shadow && !r.holes;
+            let textured = !solid && (r.shadow || r.vertex == "mesh_vertex");
+            let holes = [("HOLES", if r.holes { 1.0 } else { 0.0 })];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(r.vertex),
                 bind_group_layouts: if textured { &groups } else { &groups[..1] },
@@ -338,10 +462,13 @@ impl Gpu {
                     count: if r.shadow { 1 } else { SAMPLES },
                     ..Default::default()
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: (!solid).then_some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(r.fragment),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if textured { &holes } else { &[] },
+                        ..Default::default()
+                    },
                     targets: if r.shadow { &[] } else { &target },
                 }),
                 multiview_mask: None,
@@ -351,7 +478,7 @@ impl Gpu {
         let meshes = [Some(VERTEX), Some(INSTANCE)];
         let nearer = wgpu::CompareFunction::GreaterEqual;
         let always = wgpu::CompareFunction::Always;
-        let mesh = [0, 1, 2, 3].map(|k| {
+        let mesh = [0, 1, 2, 3, 4, 5].map(|k| {
             pipeline(Recipe {
                 vertex: "mesh_vertex",
                 fragment: "mesh_fragment",
@@ -361,17 +488,21 @@ impl Gpu {
                 depth: nearer,
                 write: k & 2 == 0,
                 shadow: false,
+                holes: k > 1,
             })
         });
-        let shadow = pipeline(Recipe {
-            vertex: "shadow_vertex",
-            fragment: "shadow_fragment",
-            buffers: &meshes,
-            cull: false,
-            blend: false,
-            depth: wgpu::CompareFunction::LessEqual,
-            write: true,
-            shadow: true,
+        let shadow = [true, false].map(|holes| {
+            pipeline(Recipe {
+                vertex: "shadow_vertex",
+                fragment: "shadow_fragment",
+                buffers: &meshes,
+                cull: false,
+                blend: false,
+                depth: wgpu::CompareFunction::LessEqual,
+                write: true,
+                shadow: true,
+                holes,
+            })
         });
         let overlay = |vertex, fragment, buffer, depth, blend| {
             pipeline(Recipe {
@@ -383,6 +514,7 @@ impl Gpu {
                 depth,
                 write: false,
                 shadow: false,
+                holes: false,
             })
         };
         let sky = pipeline(Recipe {
@@ -394,6 +526,7 @@ impl Gpu {
             depth: always,
             write: false,
             shadow: false,
+            holes: false,
         });
         let water = overlay("water_vertex", "water_fragment", FLAT, nearer, true);
         let line = [nearer, always].map(|d| overlay("line_vertex", "line_fragment", LINE, d, true));
@@ -443,13 +576,14 @@ impl Gpu {
         });
         let single = |c: [u8; 4]| {
             let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-            Arc::new(LoadedTexture::new(
-                upload(&device, &queue, [1, 1], format, &[&c]),
-                0,
-                Instant::now(),
-            ))
+            Arc::new(LoadedTexture { view: upload(&device, &queue, [1, 1], format, &[&c]).view, skipped: 0 })
         };
         let (white, missing) = (single([255; 4]), single([255, 0, 255, 255]));
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().div_ceil(2));
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.clamp(3, 8))
+            .thread_name(|i| format!("renderer {i}"))
+            .build()?;
         Ok(Self {
             view_layout,
             material_layout,
@@ -466,24 +600,30 @@ impl Gpu {
             shadow_layers,
             white,
             missing,
-            levels: HashMap::new(),
-            facts: HashMap::new(),
-            textures: HashMap::new(),
-            files: HashMap::new(),
-            materials: HashMap::new(),
-            target: None,
+            levels: Table::default(),
+            textures: Table::default(),
+            materials: vec![],
+            files: vec![],
+            workers,
+            shown: (0, Instant::now()),
+            targets: [None, None],
             scene: Scene::default(),
             scene_of: None,
             trouble,
             lost,
             device,
             queue,
+            #[cfg(test)]
+            times: Default::default(),
+            #[cfg(test)]
+            last: Default::default(),
+            #[cfg(test)]
+            dry: false,
         })
     }
 
     /// Frees everything that belongs to the project shown last.
     pub fn forget(&mut self) {
-        self.facts.clear();
         self.files.clear();
         self.scene = Scene::default();
         self.scene_of = None;
@@ -492,10 +632,10 @@ impl Gpu {
 
     /// Gives back the memory of the card; the next picture loads what it needs.
     pub fn unload(&mut self) {
-        self.levels.clear();
+        self.levels = Table::default();
         self.materials.clear();
-        self.textures.clear();
-        self.target = None;
+        self.textures = Table::default();
+        self.targets = [None, None];
         self.wait().ok();
     }
 
@@ -505,167 +645,119 @@ impl Gpu {
 
     /// Down to so many bytes, longest out of sight first. What the last picture shows stays.
     pub fn shrink(&mut self, room: u64) {
-        let levels = self.levels.values().map(|l| (l.used, l.bytes));
-        let textures = self.textures.values().map(|t| (*t.used.lock(), t.bytes));
+        let levels = self.levels.list.iter().flatten().map(|l| (l.used, l.bytes));
+        let textures = self.textures.list.iter().flatten().map(|t| (t.used, t.bytes));
         let all: Vec<_> = levels.chain(textures).collect();
         let Some(last) = all.iter().map(|a| a.0).max() else {
             return;
         };
         let needed = all.iter().filter(|a| a.0 == last).map(|a| a.1).sum();
-        self.make_room(last, room, needed);
+        self.make_room(last, room, needed, needed);
     }
 
     /// Everything goes that was in no picture since then.
     pub fn unload_older(&mut self, since: Instant) {
-        self.levels.retain(|_, l| l.used >= since);
-        self.textures.retain(|_, t| *t.used.lock() >= since);
+        if self.targets[0].as_ref().is_some_and(|t| t.used.elapsed() > Duration::from_secs(5)) {
+            self.targets[0] = None;
+        }
+        self.levels.remove_older(since);
+        self.textures.remove_older(since);
         self.drop_materials();
         self.device.poll(wgpu::PollType::Poll).ok();
     }
 
     /// A material keeps its textures on the card, so it goes together with the first of them.
     fn drop_materials(&mut self) {
-        let mut kept: HashSet<*const LoadedTexture> =
-            self.textures.values().map(Arc::as_ptr).collect();
-        kept.extend([Arc::as_ptr(&self.white), Arc::as_ptr(&self.missing)]);
-        self.materials
-            .retain(|_, m| m.textures.iter().all(|t| kept.contains(&Arc::as_ptr(t))));
+        for (m, surface) in self.materials.iter_mut().zip(&self.scene.surfaces) {
+            let kept = |m: &LoadedMaterial| {
+                let now = surface.maps.iter().map(|t| self.textures.get(*t).map_or(&self.white, |t| &t.what));
+                m.textures.iter().zip(now).all(|(a, b)| Arc::ptr_eq(a, b))
+            };
+            if !m.as_ref().is_some_and(kept) {
+                *m = None;
+            }
+        }
     }
 
     pub fn loaded_bytes(&self) -> u64 {
-        self.levels.values().map(|s| s.bytes).sum::<u64>()
-            + self.textures.values().map(|t| t.bytes).sum::<u64>()
+        self.levels.bytes + self.textures.bytes
     }
 
     fn open_files(&mut self, dir: &Path, needs: &Needs) {
-        let new: HashSet<&Arc<str>> = needs.textures.keys().map(|k| &k.0).collect();
-        let new: Vec<_> = new
-            .into_iter()
-            .filter(|f| !self.files.contains_key(*f))
-            .collect();
-        let open = |local: &Arc<str>| {
-            let file = TextureFile::open(&dir.join("level").join(&**local))
+        self.files.resize(self.scene.textures.len(), None);
+        let new = needs.textures.iter().map(|t| t.0 as usize);
+        let new: Vec<_> = new.filter(|t| self.files[*t].is_none()).collect();
+        if new.is_empty() {
+            return;
+        }
+        let names = &self.scene.textures;
+        let open = |t: usize| {
+            let local = &*names[t].0;
+            let file = TextureFile::open(&dir.join("level").join(local))
                 .map_err(|e| eprintln!("texture {local}: {e:#}"))
                 .ok()
                 .map(Arc::new);
-            (local.clone(), file)
+            (t, file)
         };
-        let new: Vec<_> = new.into_par_iter().map(open).collect();
-        self.files.extend(new);
+        let new: Vec<_> = self.workers.install(|| new.into_par_iter().map(open).collect());
+        for (t, file) in new {
+            self.files[t] = Some(file);
+        }
     }
 
-    /// Lists what these batches need, without loading anything.
-    fn add_needs(
-        &mut self,
-        needs: &mut Needs,
-        world: &World,
-        (batches, instances): (&[Batch], &[Instance]),
-        camera: &Camera,
-        height: f32,
-    ) {
-        // Metres that a pixel covers, one metre from the eye.
-        let pixel = 2.0 * (camera.fov.to_radians() / 2.0).tan() / height;
-        // Reads the meshes from the disk for the first time, which goes much faster with many at once.
-        let new: HashSet<(usize, usize)> = batches.iter().map(|b| (b.kind, b.level)).collect();
-        let new: Vec<_> = new
-            .into_iter()
-            .filter_map(|(kind, level)| {
-                let kind = &self.scene.kinds[kind];
-                let (detail, parts) = &kind.levels[level];
-                let key = (kind.shape.name.clone(), *detail);
-                let known = self.facts.get(&key);
-                known
-                    .is_none_or(|f| f.0 != content(&kind.shape, *detail))
-                    .then(|| (key, kind.shape.clone(), parts))
-            })
-            .collect();
-        let new: Vec<_> = new
-            .into_par_iter()
-            .map(|(key, shape, parts)| {
-                let facts = parts.par_iter();
-                let facts = facts.map(|i| PartFacts::of(&shape, &shape.parts[*i]));
-                let facts = facts.collect();
-                let content = content(&shape, key.1);
-                (key, (content, facts))
-            })
-            .collect();
-        self.facts.extend(new);
-        for b in batches {
-            let kind = &self.scene.kinds[b.kind];
-            let (detail, parts) = &kind.levels[b.level];
-            let shape = &kind.shape;
-            let key = (shape.name.clone(), *detail);
-            let facts = &self.facts[&key].1;
-            let single = (b.count == 1).then(|| {
-                let [x, y, z] = instances[b.first as usize].rows.map(Vec4::from);
-                Mat4::from_cols(x, y, z, Vec4::W).transpose()
-            });
-            for (&i, facts) in parts.iter().zip(facts) {
-                let name = &shape.parts[i].material;
-                let per_pixel = match camera.flat {
-                    Some(h) => h / height,
-                    None => {
-                        let near = match &single {
-                            Some(m) => facts.distance(m, camera.eye),
-                            None => b.near,
-                        };
-                        near.max(0.3) * pixel
-                    }
-                };
-                if !needs.materials.contains_key(name) {
-                    let known = world.materials.get(&**name).cloned();
-                    let material = known.unwrap_or_else(|| {
-                        Arc::new(Material {
-                            name: name.clone(),
-                            color: [1.0, 0.0, 1.0, 1.0],
-                            roughness: 1.0,
-                            ..Default::default()
-                        })
-                    });
-                    let maps = maps(world, &material);
-                    needs.materials.insert(name.clone(), (material, maps));
-                }
-                let (material, maps) = &needs.materials[name];
-                for (nth, key) in maps.iter().enumerate() {
-                    let Some(key) = key else { continue };
-                    let scale = material.detail_scale;
-                    let repeats = match DETAILS.contains(&nth) {
-                        true => scale[0].min(scale[1]).max(1.0),
-                        false => 1.0,
-                    };
-                    let want = facts.metres / repeats / per_pixel;
-                    let known = needs.textures.entry(key.clone()).or_insert((0.0, false));
-                    *known = (known.0.max(want), known.1 || facts.single);
-                }
+    /// Reads the meshes of what is in sight for the first time from the disk, which goes much faster with many at once. False when it
+    /// stopped because of `Turn::hurry`.
+    fn look_at_parts(&mut self, batches: &[&[Batch]], turn: &Turn) -> bool {
+        const AT_ONCE: usize = 500;
+        let all = batches.iter().flat_map(|b| b.iter()).map(|b| (b.kind, b.level));
+        let mut new: Vec<_> = all.filter(|(k, l)| self.scene.kinds[*k].levels[*l].facts.is_none()).collect();
+        new.sort_unstable();
+        new.dedup();
+        for new in new.chunks(AT_ONCE) {
+            let kinds = &self.scene.kinds;
+            let look = |(kind, level): &(usize, usize)| {
+                let shape = &kinds[*kind].shape;
+                let parts = kinds[*kind].levels[*level].parts.par_iter();
+                let facts = parts.map(|(i, _)| PartFacts::of(shape, &shape.parts[*i as usize]));
+                (*kind, *level, facts.collect())
+            };
+            let new: Vec<_> = self.workers.install(|| new.par_iter().map(look).collect());
+            for (kind, level, facts) in new {
+                self.scene.kinds[kind].levels[level].facts = Some(facts);
             }
-            needs.levels.entry(key).or_insert_with(|| shape.clone());
+            if (turn.hurry)() {
+                return false;
+            }
         }
+        true
     }
 
     /// Makes room for this picture and loads what is not there yet. `room`: bytes for meshes and textures.
-    /// Gives how many times the textures are half as large as they should be.
-    fn load(&mut self, dir: &Path, needs: Needs, room: u64) -> Result<u32> {
+    /// Gives how many times the textures are half as large as they should be, or None when it stopped because of `Turn::hurry`: what was
+    /// loaded until then is there the next time.
+    fn load(&mut self, dir: &Path, needs: &Needs, room: u64, turn: &Turn) -> Result<Option<u32>> {
         let now = Instant::now();
-        let meshes: u64 = needs.levels.iter().map(|(k, s)| level_bytes(s, k.1)).sum();
-        self.open_files(dir, &needs);
-        let mut files = vec![];
-        for (key, (want, chart)) in needs.textures {
-            let file = self.files.get(&key.0).cloned().flatten();
-            files.push((key, want, chart, file));
-        }
+        let shown = turn.for_window.then_some(self.shown.0);
+        let level_of = |scene: &Scene, (kind, level): (usize, usize)| -> (u32, u64) {
+            let l = &scene.kinds[kind].levels[level];
+            (l.id, l.bytes)
+        };
+        let meshes: u64 = needs.levels.iter().map(|l| level_of(&self.scene, *l).1).sum();
+        self.open_files(dir, needs);
+        let files: Vec<_> = needs.textures.iter().map(|t| self.files[t.0 as usize].clone().flatten()).collect();
         // First with the larger versions that happen to be loaded, then as small as nobody sees, then smaller still.
         let sizes = |coarser: Option<u32>| -> (u64, Vec<u32>) {
             let mut total = meshes;
             let mut skips = vec![];
-            for (key, want, chart, file) in &files {
+            for ((number, want, chart), file) in needs.textures.iter().zip(&files) {
                 let mut skip = 0;
                 if let Some(file) = file {
                     let halved = coarser.unwrap_or(0);
                     // Smaller versions of a colour chart run its colours together.
                     let least = if *chart { CHART } else { 0.0 };
                     skip = file.skip((want / (1 << halved) as f32).max(least));
-                    if let (None, Some(t)) = (coarser, self.textures.get(key)) {
-                        skip = skip.min(t.skipped);
+                    if let (None, Some(t)) = (coarser, self.textures.get(*number)) {
+                        skip = skip.min(t.what.skipped);
                     }
                     total += file.bytes(skip);
                 }
@@ -683,95 +775,115 @@ impl Gpu {
             );
         };
 
-        for (key, shape) in &needs.levels {
-            if let Some(l) = self.levels.get_mut(key) {
-                match l.content == content(shape, key.1) {
-                    true => l.used = now,
-                    false => drop(self.levels.remove(key)),
+        let new = shown.unwrap_or(0);
+        // Of what this picture needs, what is there already.
+        let mut mine = 0;
+        let mut meshes = vec![];
+        for level in &needs.levels {
+            let (number, bytes) = level_of(&self.scene, *level);
+            match self.levels.list.get_mut(number as usize).and_then(Option::as_mut) {
+                Some(l) => {
+                    (l.used, l.shown) = (now, shown.unwrap_or(l.shown));
+                    mine += l.bytes;
                 }
+                None => meshes.push((*level, bytes)),
             }
         }
-        for ((key, .., file), skip) in files.iter().zip(&skips) {
-            if let Some(t) = self.textures.get(key) {
-                match file.is_none() || t.skipped == *skip {
-                    true => *t.used.lock() = now,
-                    false => drop(self.textures.remove(key)),
+        let mut textures = vec![];
+        let mut replaced = false;
+        for (((number, ..), file), skip) in needs.textures.iter().zip(files).zip(skips) {
+            match self.textures.list.get_mut(*number as usize).and_then(Option::as_mut) {
+                Some(t) if file.is_none() || t.what.skipped == skip => {
+                    (t.used, t.shown) = (now, shown.unwrap_or(t.shown));
+                    mine += t.bytes;
+                    continue;
                 }
+                Some(_) => replaced |= self.textures.remove(*number),
+                None => {}
+            }
+            match file {
+                Some(file) => textures.push((*number, file, skip)),
+                None => self.textures.put(*number, Kept { what: self.missing.clone(), bytes: 0, used: now, shown: new }),
             }
         }
-        self.make_room(now, room, total);
+        if replaced {
+            self.drop_materials();
+        }
+        self.make_room(now, room, total, mine);
+        if meshes.is_empty() && textures.is_empty() {
+            return Ok(Some(coarser.unwrap_or(0)));
+        }
 
         let kept = self.loaded_bytes();
         let mut before = None;
         let spare = room.saturating_sub(kept.max(total));
-        let portion = (spare / 4).clamp(PORTIONS.start, PORTIONS.end);
-        let mut meshes = needs.levels;
-        meshes.retain(|k, _| !self.levels.contains_key(k));
-        let meshes: Vec<(LevelKey, Arc<Shape>)> = meshes.into_iter().collect();
-        for list in portions(meshes, portion, |(k, s)| level_bytes(s, k.1)) {
-            let load = |(key, shape): (LevelKey, Arc<Shape>)| {
-                let level = LoadedLevel::new(&self.device, &self.queue, shape, key.1, now);
-                (key, level)
+        let most = if turn.for_window { PORTIONS.end } else { PORTION_AGENT };
+        let portion = (spare / 4).clamp(PORTIONS.start, most);
+        for list in portions(meshes, portion, |m| m.1) {
+            let load = |((kind, level), bytes): ((usize, usize), u64)| {
+                let kind = &self.scene.kinds[kind];
+                let level = &kind.levels[level];
+                let what = LoadedLevel::new(&self.device, &self.queue, &kind.shape, level);
+                (level.id, Kept { what, bytes, used: now, shown: new })
             };
-            let loaded: Vec<_> = list.into_par_iter().map(load).collect();
-            self.levels.extend(loaded);
+            let loaded: Vec<_> = self.workers.install(|| list.into_par_iter().map(load).collect());
+            loaded.into_iter().for_each(|(number, l)| self.levels.put(number, l));
             self.hand_over(&mut before)?;
-        }
-        let mut textures = vec![];
-        for ((key, .., file), skip) in files.into_iter().zip(skips) {
-            if self.textures.contains_key(&key) {
-                continue;
-            }
-            match file {
-                Some(file) => textures.push((key, file, skip)),
-                None => drop(self.textures.insert(key, self.missing.clone())),
+            if (turn.hurry)() {
+                return Ok(None);
             }
         }
         for list in portions(textures, portion, |(_, f, skip)| f.bytes(*skip)) {
-            let load = |(key, file, skip): (TextureKey, Arc<TextureFile>, u32)| {
-                let done = file.load(&self.device, &self.queue, key.1, skip);
-                (key, done.map(|t| LoadedTexture::new(t, skip, now)))
+            let load = |(number, file, skip): (u32, Arc<TextureFile>, u32)| {
+                let color = self.scene.textures[number as usize].1;
+                (number, skip, file.load(&self.device, &self.queue, color, skip))
             };
-            let loaded: Vec<_> = list.into_par_iter().map(load).collect();
-            for (key, done) in loaded {
-                let texture = done.map(Arc::new).unwrap_or_else(|e| {
-                    eprintln!("texture {}: {e:#}", key.0);
-                    self.files.insert(key.0.clone(), None);
-                    self.missing.clone()
-                });
-                self.textures.insert(key, texture);
+            let loaded: Vec<_> = self.workers.install(|| list.into_par_iter().map(load).collect());
+            for (number, skipped, done) in loaded {
+                let (what, bytes) = match done {
+                    Ok(Loaded { view, bytes }) => (Arc::new(LoadedTexture { view, skipped }), bytes),
+                    Err(e) => {
+                        eprintln!("texture {}: {e:#}", self.scene.textures[number as usize].0);
+                        self.files[number as usize] = Some(None);
+                        (self.missing.clone(), 0)
+                    }
+                };
+                self.textures.put(number, Kept { what, bytes, used: now, shown: new });
             }
             self.hand_over(&mut before)?;
+            if (turn.hurry)() {
+                return Ok(None);
+            }
         }
-        self.drop_materials();
-        Ok(coarser.unwrap_or(0))
+        Ok(Some(coarser.unwrap_or(0)))
     }
 
-    /// What was longest out of sight goes first. What this picture uses, marked with `now`, stays.
-    fn make_room(&mut self, now: Instant, room: u64, needed: u64) {
-        enum Old {
-            Level(LevelKey),
-            Texture(TextureKey),
+    /// What was longest out of sight goes first, and what the window shows last: agents look all over the map meanwhile. What this picture
+    /// uses, marked with `now`, stays; `mine` bytes of the `needed` ones are there already.
+    fn make_room(&mut self, now: Instant, room: u64, needed: u64, mine: u64) {
+        let mut total = needed + self.loaded_bytes().saturating_sub(mine);
+        if total <= room {
+            return;
         }
-        let mut old: Vec<(Instant, u64, Old)> = vec![];
-        for (k, l) in &self.levels {
-            old.push((l.used, l.bytes, Old::Level(k.clone())));
+        let window = (self.shown.1.elapsed() < Duration::from_secs(60)).then_some(self.shown.0);
+        let mut old: Vec<(bool, Instant, u64, bool, u32)> = vec![];
+        for (number, l) in self.levels.list.iter().enumerate() {
+            old.extend(l.as_ref().map(|l| (Some(l.shown) == window, l.used, l.bytes, true, number as u32)));
         }
-        for (k, t) in &self.textures {
-            old.push((*t.used.lock(), t.bytes, Old::Texture(k.clone())));
+        for (number, t) in self.textures.list.iter().enumerate() {
+            old.extend(t.as_ref().map(|t| (Some(t.shown) == window, t.used, t.bytes, false, number as u32)));
         }
-        old.retain(|o| o.0 != now);
-        old.sort_unstable_by_key(|o| o.0);
-        let mut total = needed + old.iter().map(|o| o.1).sum::<u64>();
-        for (_, bytes, what) in old {
+        old.retain(|o| o.1 != now);
+        old.sort_unstable_by_key(|o| (o.0, o.1));
+        for (_, _, bytes, level, number) in old {
             if total <= room {
                 break;
             }
             total -= bytes;
-            match what {
-                Old::Level(k) => drop(self.levels.remove(&k)),
-                Old::Texture(k) => drop(self.textures.remove(&k)),
-            }
+            match level {
+                true => self.levels.remove(number),
+                false => self.textures.remove(number),
+            };
         }
         self.drop_materials();
         self.device.poll(wgpu::PollType::Poll).ok();
@@ -795,7 +907,8 @@ impl Gpu {
     fn wait_for(&self, submission_index: Option<wgpu::SubmissionIndex>) -> Result<()> {
         let wait = wgpu::PollType::Wait {
             submission_index,
-            timeout: Some(Duration::from_secs(20)),
+            // Tests draw the whole city on a processor that others use too.
+            timeout: Some(Duration::from_secs(if cfg!(test) { 200 } else { 20 })),
         };
         if let Err(e) = self.device.poll(wait) {
             self.lost.store(true, Ordering::Release);
@@ -804,23 +917,22 @@ impl Gpu {
         Ok(())
     }
 
-    fn load_material(&mut self, name: &str, material: Arc<Material>, maps: &Maps) {
-        let mut flags = 0;
-        let mut textures = vec![];
-        for (key, flag) in maps.iter().zip(FLAGS) {
-            let loaded = key.as_ref().and_then(|k| self.textures.get(k));
-            if loaded.is_some() {
-                flags |= flag;
-            }
-            textures.push(loaded.unwrap_or(&self.white).clone());
-        }
+    fn load_material(&mut self, number: u32) {
+        let surface = &self.scene.surfaces[number as usize];
+        let material = &surface.material;
+        let loaded = surface.maps.map(|t| self.textures.get(t).map(|t| &t.what));
+        let textures = loaded.map(|t| t.unwrap_or(&self.white));
         let same = |m: &LoadedMaterial| {
-            let mut both = m.textures.iter().zip(&textures);
-            Arc::ptr_eq(&m.material, &material) && both.all(|(a, b)| Arc::ptr_eq(a, b))
+            let mut both = m.textures.iter().zip(textures);
+            Arc::ptr_eq(&m.material, material) && both.all(|(a, b)| Arc::ptr_eq(a, b))
         };
-        if self.materials.get(name).is_some_and(same) {
+        if self.materials.len() < self.scene.surfaces.len() {
+            self.materials.resize_with(self.scene.surfaces.len(), || None);
+        }
+        if self.materials[number as usize].as_ref().is_some_and(same) {
             return;
         }
+        let mut flags: i32 = loaded.iter().zip(FLAGS).filter(|(t, _)| t.is_some()).map(|(_, f)| f).sum();
         if material.emissive {
             flags |= 16;
         }
@@ -856,22 +968,19 @@ impl Gpu {
             layout: &self.material_layout,
             entries: &entries,
         });
-        let pipeline = material.two_sided as usize + 2 * material.translucent as usize;
-        let loaded = LoadedMaterial {
-            material,
-            group,
-            pipeline,
-            textures,
+        let pipeline = match (material.translucent, material.alpha_ref) {
+            (false, Some(_)) => 4 + material.two_sided as usize,
+            (translucent, _) => material.two_sided as usize + 2 * translucent as usize,
         };
-        self.materials.insert(name.to_owned(), loaded);
+        let textures = textures.map(Arc::clone).to_vec();
+        let new = LoadedMaterial { material: material.clone(), group, pipeline, textures };
+        self.materials[number as usize] = Some(new);
     }
 
-    fn target(&mut self, width: u32, height: u32) {
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|t| t.size == (width, height))
-        {
+    fn target(&mut self, width: u32, height: u32, for_window: bool) {
+        let now = Instant::now();
+        if let Some(t) = self.targets[for_window as usize].as_mut().filter(|t| t.size == (width, height)) {
+            t.used = now;
             return;
         }
         let size = wgpu::Extent3d {
@@ -893,7 +1002,8 @@ impl Gpu {
             })
         };
         let draw = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        self.target = Some(Target {
+        self.targets[for_window as usize] = Some(Target {
+            used: now,
             size: (width, height),
             color: texture(COLOR, SAMPLES, draw).create_view(&Default::default()),
             depth: texture(DEPTH, SAMPLES, draw).create_view(&Default::default()),
@@ -942,120 +1052,209 @@ impl Gpu {
         })
     }
 
-    fn batches<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batches: &'a [Batch],
-        base: u32,
-        pipelines: &'a [(Option<usize>, &'a wgpu::RenderPipeline)],
-        stats: &mut Stats,
-    ) {
-        for (number, pipeline) in pipelines {
-            pass.set_pipeline(pipeline);
-            for b in batches {
-                let kind = &self.scene.kinds[b.kind];
-                let key = (kind.shape.name.clone(), kind.levels[b.level].0);
-                let Some(loaded) = self.levels.get(&key) else {
-                    continue;
-                };
-                let mut bound = None;
-                for part in &loaded.parts {
-                    let Some(material) = self.materials.get(&part.material) else {
-                        continue;
-                    };
-                    if part.count == 0 || number.is_some_and(|n| n != material.pipeline) {
-                        continue;
-                    }
-                    if bound.is_none() {
-                        pass.set_vertex_buffer(0, loaded.buffer.slice(..loaded.long));
-                    }
-                    if bound != Some(part.short) {
-                        let (range, format) = match part.short {
-                            true => (loaded.short..loaded.bytes, wgpu::IndexFormat::Uint16),
-                            false => (loaded.long..loaded.short, wgpu::IndexFormat::Uint32),
-                        };
-                        pass.set_index_buffer(loaded.buffer.slice(range), format);
-                        bound = Some(part.short);
-                    }
-                    pass.set_bind_group(1, &material.group, &[]);
-                    pass.draw_indexed(
-                        part.first_index..part.first_index + part.count,
-                        part.first_vertex,
-                        base + b.first..base + b.first + b.count,
-                    );
-                    stats.draws += 1;
-                    stats.triangles += (part.count / 3) as u64 * b.count as u64;
-                }
+    /// Records a piece of a pass. The checks for that take most of the time of a picture, and pieces can be recorded all at once.
+    fn record(&self, piece: &Piece, view: &wgpu::BindGroup, instances: &wgpu::Buffer) -> (wgpu::RenderBundle, Stats) {
+        let color = [Some(COLOR)];
+        let mut to = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+            label: None,
+            color_formats: if piece.shadow { &[] } else { &color },
+            depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                format: DEPTH,
+                depth_read_only: false,
+                stencil_read_only: true,
+            }),
+            sample_count: if piece.shadow { 1 } else { SAMPLES },
+            multiview: None,
+        });
+        to.set_pipeline(piece.pipeline);
+        to.set_bind_group(0, view, &[]);
+        to.set_vertex_buffer(1, instances.slice(..));
+        let mut stats = Stats::default();
+        self.parts(&mut to, piece, &mut stats);
+        (to.finish(&Default::default()), stats)
+    }
+
+    fn parts<'a>(&'a self, to: &mut wgpu::RenderBundleEncoder<'a>, piece: &Piece, stats: &mut Stats) {
+        /// Of `count` indices: the same meshes, one after another.
+        struct Run<'a> {
+            batch: u32,
+            loaded: &'a LoadedLevel,
+            part: &'a LoadedPart,
+            count: u32,
+        }
+        let (mut level, mut index, mut material) = (None, None, None);
+        let mut draw = |r: Run<'a>| {
+            let me: *const LoadedLevel = r.loaded;
+            if level.replace(me) != Some(me) {
+                to.set_vertex_buffer(0, r.loaded.buffer.slice(..r.loaded.long));
+                index = None;
             }
+            if index.replace(r.part.short) != Some(r.part.short) {
+                let (range, format) = match r.part.short {
+                    true => (r.loaded.short..r.loaded.end, wgpu::IndexFormat::Uint16),
+                    false => (r.loaded.long..r.loaded.short, wgpu::IndexFormat::Uint32),
+                };
+                to.set_index_buffer(r.loaded.buffer.slice(range), format);
+            }
+            if piece.materials && material.replace(r.part.material) != Some(r.part.material) {
+                let Some(m) = &self.materials[r.part.material as usize] else { return };
+                to.set_bind_group(1, &m.group, &[]);
+            }
+            let b = &piece.batches[r.batch as usize];
+            let first = piece.base + b.first;
+            to.draw_indexed(
+                r.part.first_index..r.part.first_index + r.count,
+                r.part.first_vertex,
+                first..first + b.count,
+            );
+            stats.draws += 1;
+            stats.triangles += (r.count / 3) as u64 * b.count as u64;
+        };
+        let mut run: Option<Run> = None;
+        for (batch, part) in piece.list {
+            let b = &piece.batches[*batch as usize];
+            let number = self.scene.kinds[b.kind].levels[b.level].id;
+            let Some(loaded) = self.levels.get(number).map(|l| &l.what) else { continue };
+            let part = &loaded.parts[*part as usize];
+            if let Some(r) = run.as_mut().filter(|r| {
+                r.batch == *batch
+                    && (!piece.materials || r.part.material == part.material)
+                    && (r.part.short, r.part.first_vertex) == (part.short, part.first_vertex)
+                    && r.part.first_index + r.count == part.first_index
+            }) {
+                r.count += part.count;
+                continue;
+            }
+            let new = Run { batch: *batch, loaded, part, count: part.count };
+            if let Some(whole) = run.replace(new) {
+                draw(whole);
+            }
+        }
+        if let Some(whole) = run {
+            draw(whole);
         }
     }
 
-    /// `memory` tells how many bytes of the card this program may have, and how many it has.
-    pub fn draw(
-        &mut self,
-        world: &Arc<RwLock<World>>,
-        dir: &Path,
-        view: &View,
-        memory: &dyn Fn() -> (u64, u64),
-    ) -> Result<Picture> {
+    /// The parts of these batches for each of `Gpu::mesh`.
+    fn sorted(&self, batches: &[Batch]) -> [Vec<(u32, u32)>; 6] {
+        let mut lists: [Vec<(u32, u32)>; 6] = Default::default();
+        for (i, b) in batches.iter().enumerate() {
+            let number = self.scene.kinds[b.kind].levels[b.level].id;
+            let Some(loaded) = self.levels.get(number) else { continue };
+            for (k, part) in loaded.what.parts.iter().enumerate().filter(|(_, p)| p.count > 0) {
+                if let Some(m) = &self.materials[part.material as usize] {
+                    lists[m.pipeline].push((i as u32, k as u32));
+                }
+            }
+        }
+        lists
+    }
+
+    /// The parts of these batches that keep the sun out: those with holes, and the others.
+    fn sorted_for_sun(&self, batches: &[Batch]) -> [Vec<(u32, u32)>; 2] {
+        let (mut holes, mut solid) = (vec![], vec![]);
+        for (batch, part) in self.sorted(batches).into_iter().flatten() {
+            let b = &batches[batch as usize];
+            let material = self.scene.kinds[b.kind].levels[b.level].parts[part as usize].1;
+            match self.scene.surfaces[material as usize].material.alpha_ref {
+                Some(_) => holes.push((batch, part)),
+                None => solid.push((batch, part)),
+            }
+        }
+        // Neighbours in a mesh again, so that they are drawn as one.
+        solid.sort_unstable();
+        [holes, solid]
+    }
+
+    /// The world as it is now. The window does not wait for those who work on it: it gets the world of before, and asks again.
+    fn follow(&mut self, world: &Arc<RwLock<World>>, dir: &Path, for_window: bool) {
+        const PATIENCE: Duration = Duration::from_millis(4);
+        let me = (Arc::as_ptr(world) as usize, dir.to_owned());
+        let known = self.scene_of.as_ref() == Some(&me);
+        if !known {
+            self.forget();
+        }
+        let world = match for_window && known {
+            true => world.try_read_for(PATIENCE),
+            false => Some(world.read()),
+        };
+        let Some(world) = world else { return };
+        self.scene.follow(&world);
+        self.scene_of = Some(me);
+        drop(world);
+        for number in self.scene.take_gone() {
+            self.levels.remove(number);
+        }
+    }
+
+    /// None when it stopped because of `Turn::hurry`; what was loaded until then is there the next time.
+    pub fn draw(&mut self, world: &Arc<RwLock<World>>, dir: &Path, view: &View, turn: &Turn) -> Result<Option<Picture>> {
         if view.width == 0 || view.height == 0 || view.width > 4096 || view.height > 4096 {
             bail!("a picture must be between 1 and 4096 pixels wide and high");
         }
-        self.trouble.lock().take();
-        let me = (Arc::as_ptr(world) as usize, dir.to_owned());
-        if self.scene_of.as_ref() != Some(&me) {
-            self.forget();
+        #[cfg(test)]
+        {
+            *self.last.lock() = Some(Instant::now());
         }
-        let world = world.read();
-        if self.scene_of.is_none() || self.scene.rev != world.rev || self.scene.moved(&world) {
-            self.scene.follow(&world);
-            self.scene_of = Some(me);
+        self.trouble.lock().take();
+        self.follow(world, dir, turn.for_window);
+        if turn.for_window {
+            self.shown = (self.shown.0.wrapping_add(1).max(1), Instant::now());
         }
 
+        phase!(self, "follow");
         let camera = &view.camera;
         let aspect = view.width as f32 / view.height as f32;
         let clip = camera.clip(aspect);
         let shadows = view.mode != Mode::Collision;
         let cascades = [0, 1].map(|i| cascade(camera, aspect, i));
-        self.target(view.width, view.height);
+        self.target(view.width, view.height, turn.for_window);
         // The driver also counts the pictures themselves, the program's own tables and holes between the pieces.
-        let (allowed, ours) = memory();
+        let (allowed, ours) = (turn.memory)();
         let mut other = ours.saturating_sub(self.loaded_bytes());
-        if other > allowed / 2 && !self.levels.is_empty() {
+        if other > allowed / 2 && self.levels.bytes > 0 {
             self.unload();
-            self.target(view.width, view.height);
-            other = memory().1;
+            self.target(view.width, view.height, turn.for_window);
+            other = (turn.memory)().1;
         }
         let room = allowed.saturating_sub(other);
         let height = view.height as f32;
+        phase!(self, "target+memory");
         let mut detail = 1.0;
         let (instances, main, layers, materials, coarser) = loop {
-            let (mut instances, main) = self.scene.visible(&clip, view, 0.0, detail);
+            let scene = &self.scene;
+            let layer = |i: usize| shadows.then(|| scene.visible(&cascades[i], view, 6.0, detail));
+            let ((mut instances, main), (first, second)) = self.workers.join(
+                || scene.visible(&clip, view, 0.0, detail),
+                || rayon::join(|| layer(0), || layer(1)),
+            );
             let mut layers = vec![];
-            for c in cascades.iter().filter(|_| shadows) {
-                let (more, batches) = self.scene.visible(c, view, 6.0, detail);
+            for (more, batches) in first.into_iter().chain(second) {
                 layers.push((instances.len() as u32, batches));
                 instances.extend(more);
             }
-            let mut needs = Needs::default();
-            self.add_needs(&mut needs, &world, (&main, &instances), camera, height);
-            for (base, batches) in &layers {
-                let own = &instances[*base as usize..];
-                self.add_needs(&mut needs, &world, (batches, own), camera, height);
+            phase!(self, "visible");
+            let all: Vec<&[Batch]> = std::iter::once(&main).chain(layers.iter().map(|l| &l.1)).map(|b| &b[..]).collect();
+            if !self.look_at_parts(&all, turn) {
+                return Ok(None);
             }
-            let materials = std::mem::take(&mut needs.materials);
-            match self.load(dir, needs, room) {
-                Ok(coarser) => break (instances, main, layers, materials, coarser),
+            let mut needs = Needs::of(&self.scene);
+            all.iter().for_each(|b| needs.add(&self.scene, b, camera, height));
+            phase!(self, "needs");
+            match self.load(dir, &needs, room, turn) {
+                Ok(Some(coarser)) => break (instances, main, layers, needs.materials, coarser),
+                Ok(None) => return Ok(None),
                 // A picture with simpler models is better than none.
                 Err(_) if detail > SIMPLEST => detail /= 2.0,
                 Err(e) => return Err(e),
             }
         };
-        drop(world);
-        for (name, (material, maps)) in materials {
-            self.load_material(&name, material, &maps);
+        phase!(self, "load");
+        for number in materials {
+            self.load_material(number);
         }
 
+        phase!(self, "materials");
         let (right, up, forward) = camera.axes();
         let tan = (camera.fov.to_radians() / 2.0).tan();
         let (sx, sy) = if camera.flat.is_some() {
@@ -1105,7 +1304,7 @@ impl Gpu {
         let lines = vertex_buffer(bytemuck::cast_slice(&view.lines));
         let flats = vertex_buffer(bytemuck::cast_slice(&view.flats));
         let mut surface: Vec<Flat> = vec![];
-        for w in &self.scene.water {
+        for w in self.scene.water.values() {
             for i in [0, 1, 2, 0, 2, 3] {
                 surface.push(Flat {
                     pos: w.corners[i].into(),
@@ -1115,38 +1314,64 @@ impl Gpu {
         }
         let water = vertex_buffer(bytemuck::cast_slice(&surface));
 
+        phase!(self, "buffers");
         let mut stats = Stats {
             coarser,
             simpler: detail < 1.0,
             ..Default::default()
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (i, (base, batches)) in layers.iter().enumerate() {
+        let target = self.targets[turn.for_window as usize].as_ref().context("no target")?;
+        let result = target.result.create_view(&Default::default());
+        let row = (view.width * 4).next_multiple_of(256);
+        let me = &*self;
+        let (lists, (first, second)) = me.workers.join(
+            || me.sorted(&main),
+            || {
+                let sun = |i: usize| layers.get(i).map(|(_, b)| me.sorted_for_sun(b)).unwrap_or_default();
+                rayon::join(|| sun(0), || sun(1))
+            },
+        );
+        phase!(self, "sort");
+        // For each of the passes the pieces in their order: two shadow maps, and the picture before and after the water.
+        let mut pieces: Vec<(usize, Piece)> = vec![];
+        for (i, ((base, batches), lists)) in layers.iter().zip([&first, &second]).enumerate() {
+            for (k, list) in lists.iter().enumerate() {
+                let piece = |list| Piece { shadow: true, pipeline: &me.shadow[k], batches, base: *base, list, materials: k == 0 };
+                pieces.extend(list.chunks(PIECE).map(|l| (i, piece(l))));
+            }
+        }
+        for (pass, k) in [(2, 0), (2, 4), (2, 1), (2, 5), (3, 2), (3, 3)] {
+            let piece = |list| Piece { shadow: false, pipeline: &me.mesh[k], batches: &main, base: 0, list, materials: true };
+            pieces.extend(lists[k].chunks(PIECE).map(|l| (pass, piece(l))));
+        }
+        let views = [&shadow_groups[0], &shadow_groups[1], &group, &group];
+        let mut recorded: [Vec<wgpu::RenderBundle>; 4] = Default::default();
+        if let Some(instances) = &instance_buffer {
+            let record = |(pass, piece): &(usize, Piece)| me.record(piece, views[*pass], instances);
+            let all: Vec<_> = me.workers.install(|| pieces.par_iter().map(record).collect());
+            for ((pass, _), (bundle, own)) in pieces.iter().zip(all) {
+                recorded[*pass].push(bundle);
+                if *pass > 1 {
+                    stats.draws += own.draws;
+                    stats.triangles += own.triangles;
+                }
+            }
+        }
+        phase!(self, "record");
+        let shadow = |i: usize| {
+            let mut encoder = me.device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
-                depth_stencil_attachment: Some(depth(
-                    &self.shadow_layers[i],
-                    1.0,
-                    wgpu::StoreOp::Store,
-                )),
+                depth_stencil_attachment: Some(depth(&me.shadow_layers[i], 1.0, wgpu::StoreOp::Store)),
                 ..Default::default()
             });
-            if let Some(b) = &instance_buffer {
-                pass.set_bind_group(0, &shadow_groups[i], &[]);
-                pass.set_vertex_buffer(1, b.slice(..));
-                self.batches(
-                    &mut pass,
-                    batches,
-                    *base,
-                    &[(None, &self.shadow)],
-                    &mut Stats::default(),
-                );
-            }
-        }
-        let target = self.target.as_ref().context("no target")?;
-        let result = target.result.create_view(&Default::default());
-        {
+            pass.execute_bundles(&recorded[i]);
+            drop(pass);
+            encoder.finish()
+        };
+        let picture = || {
+            let mut encoder = me.device.create_command_encoder(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("picture"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1162,64 +1387,64 @@ impl Gpu {
                 ..Default::default()
             });
             pass.set_bind_group(0, &group, &[]);
-            pass.set_pipeline(&self.sky);
+            pass.set_pipeline(&me.sky);
             pass.draw(0..3, 0..1);
-            if let Some(b) = &instance_buffer {
-                pass.set_vertex_buffer(1, b.slice(..));
-                self.batches(
-                    &mut pass,
-                    &main,
-                    0,
-                    &[(Some(0), &self.mesh[0]), (Some(1), &self.mesh[1])],
-                    &mut stats,
-                );
-            }
+            pass.execute_bundles(&recorded[2]);
             if let Some(b) = water.as_ref().filter(|_| view.mode != Mode::Collision) {
-                pass.set_pipeline(&self.water);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_pipeline(&me.water);
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..surface.len() as u32, 0..1);
             }
-            if let Some(b) = &instance_buffer {
-                pass.set_vertex_buffer(1, b.slice(..));
-                self.batches(
-                    &mut pass,
-                    &main,
-                    0,
-                    &[(Some(2), &self.mesh[2]), (Some(3), &self.mesh[3])],
-                    &mut stats,
-                );
-            }
+            pass.execute_bundles(&recorded[3]);
+            // What was recorded leaves nothing set.
+            pass.set_bind_group(0, &group, &[]);
             if let Some(b) = &flats {
-                pass.set_pipeline(&self.flat[view.on_top as usize]);
+                pass.set_pipeline(&me.flat[view.on_top as usize]);
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..view.flats.len() as u32, 0..1);
             }
             if let Some(b) = &lines {
-                pass.set_pipeline(&self.line[view.on_top as usize]);
+                pass.set_pipeline(&me.line[view.on_top as usize]);
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..6, 0..view.lines.len() as u32);
             }
-        }
-        let row = (view.width * 4).next_multiple_of(256);
-        encoder.copy_texture_to_buffer(
-            target.result.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &target.readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
+            drop(pass);
+            encoder.copy_texture_to_buffer(
+                target.result.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &target.readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width: view.width,
-                height: view.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit([encoder.finish()]);
+                wgpu::Extent3d {
+                    width: view.width,
+                    height: view.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            encoder.finish()
+        };
+        let of_sun = |i: usize| (i < layers.len()).then(|| shadow(i));
+        let (last, (first, second)) = me.workers.join(picture, || rayon::join(|| of_sun(0), || of_sun(1)));
+        let work = first.into_iter().chain(second).chain([last]);
+        #[cfg(test)]
+        if self.dry {
+            drop(work.collect::<Vec<_>>());
+            phase!(self, "encode");
+            stats.objects = main.iter().map(|b| b.count as usize).sum();
+            stats.loaded_mb = self.loaded_bytes() >> 20;
+            return Ok(Some(Picture { width: view.width, height: view.height, pixels: vec![], stats, rev: self.scene.rev }));
+        }
+        phase!(self, "encode");
+        self.queue.submit(work);
+        phase!(self, "submit");
         target.readback.map_async(wgpu::MapMode::Read, .., |_| {});
         self.wait()?;
+        phase!(self, "card");
         if let Some(e) = self.trouble.lock().take() {
             bail!("{e}");
         }
@@ -1235,14 +1460,16 @@ impl Gpu {
         }
         target.readback.unmap();
 
+        phase!(self, "copy");
         stats.objects = main.iter().map(|b| b.count as usize).sum();
         stats.loaded_mb = self.loaded_bytes() >> 20;
-        Ok(Picture {
+        Ok(Some(Picture {
             width: view.width,
             height: view.height,
             pixels,
             stats,
-        })
+            rev: self.scene.rev,
+        }))
     }
 }
 
@@ -1291,16 +1518,10 @@ fn cascade(camera: &Camera, aspect: f32, number: usize) -> Mat4 {
 }
 
 impl LoadedLevel {
-    fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        shape: Arc<Shape>,
-        detail: i32,
-        now: Instant,
-    ) -> Self {
-        let parts: Vec<&Part> = shape.parts.iter().filter(|p| p.detail == detail).collect();
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, shape: &Shape, level: &Level) -> Self {
+        let parts: Vec<_> = level.parts.iter().map(|(i, _)| &shape.parts[*i as usize]).collect();
         // Copies must be a multiple of four bytes.
-        let size = level_bytes(&shape, detail).next_multiple_of(4).max(4);
+        let size = level.bytes.next_multiple_of(4).max(4);
         let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -1324,20 +1545,19 @@ impl LoadedLevel {
         }
         let mut short = long;
         for p in parts.iter().filter(|p| !is_short(p)) {
-            short = write(bytemuck::cast_slice(corners(&shape, p)));
+            short = write(bytemuck::cast_slice(corners(shape, p)));
         }
         for p in parts.iter().filter(|p| is_short(p)) {
-            let list: Vec<u16> = corners(&shape, p).iter().map(|i| *i as u16).collect();
+            let list: Vec<u16> = corners(shape, p).iter().map(|i| *i as u16).collect();
             write(bytemuck::cast_slice(&list));
         }
         queue.write_buffer(&buffer, 0, &data);
-        let (long, short) = (long as u64, short as u64);
 
         let mut first_index = [0, 0];
-        let parts = parts.iter().map(|p| {
+        let parts = parts.iter().zip(&level.parts).map(|(p, (_, material))| {
             let short = is_short(p);
             let part = LoadedPart {
-                material: p.material.clone(),
+                material: *material,
                 first_vertex: bases[&p.first_vertex],
                 first_index: first_index[short as usize],
                 count: p.index_count,
@@ -1347,15 +1567,7 @@ impl LoadedLevel {
             part
         });
         let parts = parts.collect();
-        Self {
-            content: content(&shape, detail),
-            buffer,
-            long,
-            short,
-            parts,
-            bytes: size,
-            used: now,
-        }
+        Self { buffer, long: long as u64, short: short as u64, end: size, parts }
     }
 }
 
@@ -1374,110 +1586,10 @@ fn portions<T>(list: Vec<T>, most: u64, bytes: impl Fn(&T) -> u64) -> Vec<Vec<T>
     out
 }
 
-impl LoadedTexture {
-    fn new(t: Loaded, skipped: u32, now: Instant) -> Self {
-        Self {
-            view: t.view,
-            bytes: t.bytes,
-            skipped,
-            used: Mutex::new(now),
-        }
-    }
-}
-
-/// Do 16 bits suffice for the indices?
-fn is_short(p: &Part) -> bool {
-    p.vertex_count <= 1 << 16
-}
-
-/// The points of these parts as first point and count. Parts of one node share them.
-fn ranges(parts: &[&Part]) -> Vec<(u32, u32)> {
-    let mut list: Vec<(u32, u32)> = vec![];
-    for p in parts {
-        let own = (p.first_vertex, p.vertex_count);
-        if !list.contains(&own) {
-            list.push(own);
-        }
-    }
-    list
-}
-
-/// The same for another copy of the same level: a save gives every edited shape a new place.
-fn content(shape: &Shape, detail: i32) -> u64 {
-    let mut hash = Fnv(shape.hash);
-    for p in shape.parts.iter().filter(|p| p.detail == detail) {
-        hash.write(&p.first_index.to_le_bytes());
-        hash.write(&p.index_count.to_le_bytes());
-    }
-    hash.0
-}
-
-fn level_bytes(shape: &Shape, detail: i32) -> u64 {
-    let parts: Vec<&Part> = shape.parts.iter().filter(|p| p.detail == detail).collect();
-    let points: u32 = ranges(&parts).iter().map(|r| r.1).sum();
-    let indices = parts.iter().map(|p| {
-        let index = if is_short(p) { 2 } else { 4 };
-        p.index_count as u64 * index
-    });
-    points as u64 * size_of::<Vertex>() as u64 + indices.sum::<u64>()
-}
-
-fn points<'a>(shape: &'a Shape, p: &Part) -> &'a [Vertex] {
-    let from = p.first_vertex as usize;
-    &shape.vertices()[from..from + p.vertex_count as usize]
-}
-
-fn corners<'a>(shape: &'a Shape, p: &Part) -> &'a [u32] {
-    let from = p.first_index as usize;
-    &shape.indices()[from..from + p.index_count as usize]
-}
-
-impl PartFacts {
-    fn of(shape: &Shape, part: &Part) -> Self {
-        const LOOKED_AT: usize = 500;
-        let points = points(shape, part);
-        let used = corners(shape, part);
-        let (min, max) = crate::model::bounds(used.iter().map(|i| points[*i as usize].pos.into()));
-        let triangles = used.as_chunks::<3>().0;
-        let (mut metres, mut single) = (vec![], false);
-        for t in triangles
-            .iter()
-            .step_by((triangles.len() / LOOKED_AT).max(1))
-        {
-            let c = t.map(|i| &points[i as usize]);
-            let p = c.map(|c| Vec3::from(c.pos));
-            let uv = c.map(|c| Vec2::from(c.uv));
-            let area = (p[1] - p[0]).cross(p[2] - p[0]).length();
-            let on_picture = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs();
-            if on_picture > 1e-12 {
-                metres.push((area / on_picture).sqrt());
-            } else if area > 1e-8 {
-                single = true;
-            }
-        }
-        metres.sort_unstable_by(f32::total_cmp);
-        // Nearly the largest, with some to spare; one odd triangle does not count.
-        let metres = metres.get(metres.len() * 9 / 10).map_or(0.0, |m| m * 1.3);
-        Self {
-            min,
-            max,
-            metres,
-            single,
-        }
-    }
-
-    /// From a point in the world to the box around the part, with the part placed by `m`.
-    fn distance(&self, m: &Mat4, eye: Vec3) -> f32 {
-        let local = m.inverse().transform_point3(eye);
-        let near = local.max(self.min).min(self.max);
-        (m.transform_point3(near) - eye).length()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Draft, Object};
+    use crate::model::{Draft, Fnv, Object};
     use crate::render::Camera;
 
     /// Twelve walls next to each other, each with a texture of its own of 1024 x 1024, 5.6 MB with its smaller versions.
@@ -1551,7 +1663,10 @@ mod tests {
             flats: vec![],
             on_top: false,
         };
-        let mut draw = |v: View, mb: u64| gpu.draw(&world, &dir, &v, &|| (mb << 20, 0));
+        let mut draw = |v: View, mb: u64| {
+            let turn = Turn { for_window: true, memory: &|| (mb << 20, 0), hurry: &|| false };
+            gpu.draw(&world, &dir, &v, &turn).map(|p| p.expect("nobody hurries"))
+        };
         // From far away no wall is wider than 50 pixels, so 64 to 128 texels suffice.
         let far = draw(view(12.0, 60.0), 500).unwrap();
         assert!(far.stats.loaded_mb <= 1, "{}", far.stats.loaded_mb);
@@ -1572,12 +1687,124 @@ mod tests {
         let all = gpu.loaded_bytes();
         gpu.shrink(all);
         assert_eq!(gpu.loaded_bytes(), all);
-        for t in gpu.textures.values().take(6) {
-            *t.used.lock() -= Duration::from_secs(5);
+        for t in gpu.textures.list.iter_mut().flatten().take(6) {
+            t.used -= Duration::from_secs(5);
         }
         gpu.shrink(0);
         let left = gpu.loaded_bytes();
         assert!(left > 0 && left < all, "{left} of {all}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Not a test of anything: tells how long pictures of a real map take, and which part of the work takes it. GME_BENCH names
+    /// the project folder, a copy of one: `GME_BENCH=... cargo test --release -p editor how_long -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures, with a map of your own"]
+    fn how_long_pictures_of_a_real_map_take() {
+        let dir = PathBuf::from(std::env::var("GME_BENCH").unwrap());
+        let (_, world) = crate::store::Project::open(&dir).unwrap();
+        println!(
+            "{} objects, {} with a shape, {} shapes, {} materials",
+            world.objects.len(),
+            world.objects.values().filter(|o| o.shape.is_some()).count(),
+            world.shapes.len(),
+            world.materials.len()
+        );
+        let labels = crate::labels::read(&world).unwrap();
+        let at = std::env::var("GME_BENCH_AT").unwrap_or("Rademarkt".into());
+        let middle = crate::labels::find(&labels, &at).unwrap().middle();
+        println!("{at}: {middle}");
+        let some = world.objects.values().find(|o| o.shape.is_some()).unwrap().clone();
+        let world = Arc::new(RwLock::new(world));
+        let card = Card::find(crate::render::Role::Server).unwrap();
+        println!("{}", card.adapter.get_info().name);
+        let mut gpu = Gpu::new(&card).unwrap();
+        gpu.dry = std::env::var("GME_BENCH_DRAW").is_err();
+        let number = |name: &str, or: u32| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+        let (width, height) = (number("GME_BENCH_WIDE", 1600), number("GME_BENCH_HIGH", 900));
+        let frames = number("GME_BENCH_FRAMES", 40);
+        let camera = |kind: &str, t: f32| {
+            let (s, c) = (t * 0.5).sin_cos();
+            let (eye, at) = match kind {
+                "street" => (middle + Vec3::new(c * 25.0, s * 25.0, 1.8), middle + Vec3::new(-s * 60.0, c * 60.0, 6.0)),
+                "roofs" => (middle + Vec3::new(c * 160.0, s * 160.0, 70.0), middle),
+                _ => (middle + Vec3::new(c * 900.0, s * 900.0, 350.0), middle),
+            };
+            Camera { eye, at, fov: 60.0, flat: (kind == "map").then_some(1500.0 + t * 20.0) }
+        };
+        let only = std::env::var("GME_BENCH_SCENE").ok();
+        let scenes = [("street", false), ("street", true), ("roofs", false), ("far", false), ("map", false)];
+        for (kind, edits) in scenes.into_iter().filter(|(k, _)| only.as_ref().is_none_or(|o| o == k)) {
+            let (mut sums, mut order): (HashMap<&str, Vec<f32>>, Vec<&str>) = Default::default();
+            let mut hash = Fnv::default();
+            let mut whole = vec![];
+            let mut first = 0.0;
+            let mut stats = Stats::default();
+            let mut begun = Instant::now();
+            for i in 0..=frames {
+                // Loading is not counted, and a slow scene ends sooner.
+                if i == 1 {
+                    begun = Instant::now();
+                } else if i > 5 && begun.elapsed() > Duration::from_secs(5) {
+                    break;
+                }
+                if edits {
+                    let mut o = Object::clone(&some);
+                    o.name = i.to_string();
+                    let draft = Draft { objects: vec![(o.id, Some(o))], ..Default::default() };
+                    world.write().commit("a", "", draft);
+                }
+                let camera = match kind {
+                    "map" => Camera::above(middle.x, middle.y, 0.0, 1500.0 + i as f32),
+                    _ => camera(kind, i as f32 / frames.max(1) as f32),
+                };
+                let view = View {
+                    camera, width, height, mode: Mode::Game,
+                    marked: vec![], lines: vec![], flats: vec![], on_top: false,
+                };
+                gpu.times.lock().clear();
+                let start = Instant::now();
+                let memory = || (3000 << 20, card.memory().map_or(0, |m| m.ours));
+                let turn = Turn { for_window: true, memory: &memory, hurry: &|| false };
+                let picture = gpu.draw(&world, &dir, &view, &turn).unwrap().unwrap();
+                let took = start.elapsed().as_secs_f32() * 1000.0;
+                hash.write(&picture.pixels);
+                if i == 0 {
+                    (first, stats) = (took, picture.stats.clone());
+                    let name = format!("{kind}.png");
+                    if let Some(out) = std::env::var("GME_BENCH_PICTURES").ok().filter(|_| !gpu.dry) {
+                        let mut p = picture.pixels.clone();
+                        p.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                        image::RgbaImage::from_raw(width, height, p).unwrap().save(Path::new(&out).join(name)).unwrap();
+                    }
+                    continue;
+                }
+                whole.push(took);
+                stats = picture.stats;
+                for (name, ms) in &*gpu.times.lock() {
+                    if !order.contains(name) {
+                        order.push(name);
+                    }
+                    sums.entry(name).or_default().push(*ms);
+                }
+            }
+            let middle = |v: &mut Vec<f32>| {
+                v.sort_unstable_by(f32::total_cmp);
+                (v[v.len() / 2], v[v.len() - 1 - v.len() / 20])
+            };
+            if whole.is_empty() {
+                whole.push(first);
+            }
+            let (half, slow) = middle(&mut whole);
+            println!(
+                "\n{kind}{}: {half:.1} ms, slowest twentieth {slow:.1}, first {first:.0}; {} objects {} draws {:.1} M triangles {} MB, pictures {:016x}",
+                if edits { " while others edit" } else { "" },
+                stats.objects, stats.draws, stats.triangles as f32 / 1e6, stats.loaded_mb, hash.0
+            );
+            for name in order {
+                let (half, slow) = middle(sums.get_mut(name).unwrap());
+                println!("  {name:14} {half:7.2} {slow:7.2}");
+            }
+        }
     }
 }

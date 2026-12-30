@@ -1,5 +1,6 @@
 pub mod assemble;
 pub mod build;
+pub mod cells;
 pub mod check;
 pub mod checkout;
 pub mod claims;
@@ -25,6 +26,7 @@ pub mod mcp;
 pub mod memory;
 pub mod merge;
 pub mod model;
+pub mod near;
 pub mod online;
 pub mod overlay;
 pub mod parking;

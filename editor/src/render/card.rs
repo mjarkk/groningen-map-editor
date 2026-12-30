@@ -3,6 +3,8 @@
 
 use std::fs::{self, File};
 use std::path::PathBuf;
+#[cfg(not(target_os = "macos"))]
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -63,6 +65,9 @@ impl std::fmt::Display for Memory {
 
 pub struct Card {
     pub adapter: wgpu::Adapter,
+    /// Whether the driver tells how much memory is free. Its list of what it can is long, and every picture asks.
+    #[cfg(not(target_os = "macos"))]
+    tells: OnceLock<bool>,
 }
 
 impl Card {
@@ -90,7 +95,11 @@ impl Card {
         if on_processor && adapter.get_info().device_type != wgpu::DeviceType::Cpu {
             bail!("a server draws on the processor only, and the driver for that did not start");
         }
-        Ok(Self { adapter })
+        Ok(Self {
+            adapter,
+            #[cfg(not(target_os = "macos"))]
+            tells: OnceLock::new(),
+        })
     }
 
     /// None when the driver cannot tell.
@@ -101,24 +110,24 @@ impl Card {
         #[cfg(target_os = "macos")]
         return super::macos::memory(&self.adapter);
         #[cfg(not(target_os = "macos"))]
-        vulkan_memory(&self.adapter)
+        vulkan_memory(&self.adapter, &self.tells)
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn vulkan_memory(adapter: &wgpu::Adapter) -> Option<Memory> {
+fn vulkan_memory(adapter: &wgpu::Adapter, tells: &OnceLock<bool>) -> Option<Memory> {
     use ash::vk;
     // Sound: only reads from the driver, and the instance and the card live as long as the adapter.
     unsafe {
         let hal = adapter.as_hal::<wgpu::hal::api::Vulkan>()?;
         let instance = hal.shared_instance().raw_instance();
         let card = hal.raw_physical_device();
-        let known = instance.enumerate_device_extension_properties(card).ok()?;
-        let name = ash::ext::memory_budget::NAME;
-        if !known
-            .iter()
-            .any(|e| e.extension_name_as_c_str() == Ok(name))
-        {
+        let tells = tells.get_or_init(|| {
+            let known = instance.enumerate_device_extension_properties(card).unwrap_or_default();
+            let name = ash::ext::memory_budget::NAME;
+            known.iter().any(|e| e.extension_name_as_c_str() == Ok(name))
+        });
+        if !tells {
             return None;
         }
         let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
@@ -166,15 +175,30 @@ fn only_processor() -> Result<()> {
 /// Is BeamNG running? Looked up at most every two seconds.
 pub fn game_runs() -> bool {
     static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let look = || programs().iter().any(|p| p.starts_with("BeamNG"));
     let mut last = LAST.lock();
-    if let Some((at, runs)) = *last
-        && at.elapsed() < Duration::from_secs(2)
-    {
+    let Some((at, runs)) = *last else {
+        let runs = look();
+        *last = Some((Instant::now(), runs));
         return runs;
+    };
+    match at.elapsed().as_secs() {
+        0..2 => runs,
+        // It takes some milliseconds, which shows while somebody moves through the map. So the next one who asks gets the answer.
+        2..10 => {
+            *last = Some((Instant::now(), runs));
+            std::thread::spawn(move || {
+                let runs = look();
+                *LAST.lock() = Some((Instant::now(), runs));
+            });
+            runs
+        }
+        _ => {
+            let runs = look();
+            *last = Some((Instant::now(), runs));
+            runs
+        }
     }
-    let runs = programs().iter().any(|p| p.starts_with("BeamNG"));
-    *last = Some((Instant::now(), runs));
-    runs
 }
 
 #[cfg(target_os = "macos")]

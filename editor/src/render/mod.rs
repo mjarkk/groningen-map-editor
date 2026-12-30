@@ -4,6 +4,7 @@ mod card;
 mod gpu;
 #[cfg(target_os = "macos")]
 mod macos;
+mod parts;
 mod scene;
 mod texture;
 
@@ -21,7 +22,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use crate::model::World;
 use card::{Card, Share};
 pub use card::{Memory, Role, game_runs};
-use gpu::Gpu;
+use gpu::{Gpu, Turn};
 
 /// The user's screen height in the game; detail levels are picked as they would be there.
 const GAME_HEIGHT: f32 = 1440.0;
@@ -91,6 +92,11 @@ impl Camera {
             None => Mat4::perspective_infinite_reverse_rh(self.fov.to_radians(), aspect, 0.08),
         };
         lens * view
+    }
+
+    #[cfg(test)]
+    pub fn planes(&self, aspect: f32) -> [glam::Vec4; 6] {
+        scene::planes(&self.clip(aspect))
     }
 
     /// Pixel position and depth in metres; None behind the camera.
@@ -186,13 +192,34 @@ pub struct Picture {
     /// Blue, green, red, alpha.
     pub pixels: Vec<u8>,
     pub stats: Stats,
+    /// Which state of the world it shows.
+    pub rev: u64,
 }
 
 type Reply = Box<dyn FnOnce(Result<Picture>) + Send>;
 struct Job {
     view: View,
     reply: Reply,
+    asked: Instant,
+    for_window: bool,
+    /// How often the person went first while this was being made.
+    pauses: u32,
 }
+
+/// What the drawing thread has to do next.
+struct Task<'a> {
+    view: &'a View,
+    for_window: bool,
+    /// It may stop when the person asks for a picture, to go on after that.
+    gives_way: bool,
+}
+
+/// Who moves through the map asks for the next picture so soon after the last one. An agent waits for that, but not longer than
+/// `LONGEST_WAIT` in all.
+const NEXT_SOON: Duration = Duration::from_millis(30);
+const LONGEST_WAIT: Duration = Duration::from_millis(400);
+/// After so many pauses a picture is finished in one go, or it might never be.
+const MOST_PAUSES: u32 = 40;
 
 #[derive(Default)]
 struct Queue {
@@ -226,16 +253,25 @@ impl Queue {
 type Jobs = Arc<(Mutex<Queue>, Condvar)>;
 
 /// The work of the drawing thread: `paint` makes a picture, or tidies up when there is none to make, and tells whether it wants
-/// to tidy up later. A panic ends this, and everybody who waits for a picture gets to know.
-fn work_off(jobs: &Jobs, mut paint: impl FnMut(Option<View>) -> (Option<Result<Picture>>, bool)) {
-    let next = |busy: bool| -> Option<Option<Job>> {
+/// to tidy up later. No picture for a task means that it gave way to the person, and is to be asked again. A panic ends this, and
+/// everybody who waits for a picture gets to know.
+fn work_off(jobs: &Jobs, mut paint: impl FnMut(Option<Task>) -> (Option<Result<Picture>>, bool)) {
+    let next = |busy: bool, window: Option<Instant>| -> Option<Option<Job>> {
         let mut q = jobs.0.lock();
         loop {
             if q.closed {
                 return None;
             }
-            if let Some(job) = q.window.pop_front().or_else(|| q.agents.pop_front()) {
+            if let Some(job) = q.window.pop_front() {
                 return Some(Some(job));
+            }
+            if let Some(job) = q.agents.front() {
+                let soon = window.and_then(|w| NEXT_SOON.checked_sub(w.elapsed()));
+                match soon.filter(|_| job.asked.elapsed() < LONGEST_WAIT) {
+                    Some(rest) => drop(jobs.1.wait_for(&mut q, rest)),
+                    None => return Some(q.agents.pop_front()),
+                }
+                continue;
             }
             match busy {
                 true if jobs.1.wait_for(&mut q, LOOK_AROUND).timed_out() => return Some(None),
@@ -244,18 +280,34 @@ fn work_off(jobs: &Jobs, mut paint: impl FnMut(Option<View>) -> (Option<Result<P
             }
         }
     };
-    let mut waiting: Option<Reply> = None;
+    let mut waiting: Option<Job> = None;
     let work = || {
         let mut busy = false;
-        while let Some(job) = next(busy) {
-            let view = job.map(|j| {
-                waiting = Some(j.reply);
-                j.view
-            });
-            let (picture, again) = paint(view);
+        let mut window = None;
+        while let Some(job) = next(busy, window) {
+            waiting = job;
+            let (picture, again) = paint(waiting.as_ref().map(|j| Task {
+                view: &j.view,
+                for_window: j.for_window,
+                gives_way: !j.for_window && j.pauses < MOST_PAUSES,
+            }));
             busy = again;
-            if let Some((reply, picture)) = waiting.take().zip(picture) {
-                reply(picture);
+            let Some(mut job) = waiting.take() else { continue };
+            if job.for_window {
+                window = Some(Instant::now());
+            }
+            if let Some(picture) = picture {
+                (job.reply)(picture);
+                continue;
+            }
+            job.pauses += 1;
+            let mut q = jobs.0.lock();
+            match q.refuses() {
+                Some(why) => {
+                    drop(q);
+                    (job.reply)(Err(anyhow!("{why}")));
+                }
+                None => q.agents.push_front(job),
             }
         }
     };
@@ -266,7 +318,7 @@ fn work_off(jobs: &Jobs, mut paint: impl FnMut(Option<View>) -> (Option<Result<P
     let text = text.or_else(|| panic.downcast_ref::<String>().cloned());
     let mut q = jobs.0.lock();
     q.fault = Some(text.unwrap_or_else(|| "a panic without a message".into()));
-    let replies: Vec<Reply> = waiting.into_iter().chain(q.take_all()).collect();
+    let replies: Vec<Reply> = waiting.map(|j| j.reply).into_iter().chain(q.take_all()).collect();
     let why = q.refuses().unwrap_or_default();
     drop(q);
     crate::desktop::tell(&why);
@@ -347,7 +399,8 @@ impl Painter {
         }
     }
 
-    fn draw(&mut self, world: &Arc<RwLock<World>>, dir: &Path, view: &View) -> Result<Picture> {
+    /// None when it stopped because of `hurry`.
+    fn draw(&mut self, world: &Arc<RwLock<World>>, dir: &Path, task: &Task, hurry: &dyn Fn() -> bool) -> Result<Option<Picture>> {
         let begin = Instant::now();
         if self.role == Role::Server && game_runs() {
             self.stop();
@@ -372,7 +425,8 @@ impl Painter {
             let now = card.lock().as_ref().and_then(Card::memory);
             (share.allowed(now), now.map_or(0, |m| m.ours))
         };
-        let draw = AssertUnwindSafe(|| gpu.draw(world, dir, view, &memory));
+        let turn = Turn { for_window: task.for_window, memory: &memory, hurry };
+        let draw = AssertUnwindSafe(|| gpu.draw(world, dir, task.view, &turn));
         let picture = catch_unwind(draw)
             .unwrap_or_else(|_| Err(anyhow!("drawing failed; the program's log says why")));
         if gpu.is_lost() {
@@ -433,8 +487,8 @@ impl Renderer {
         };
         let jobs = queue.clone();
         let work = move || {
-            work_off(&jobs, |view| {
-                let Some(view) = view else {
+            work_off(&jobs, |task| {
+                let Some(task) = task else {
                     painter.tidy();
                     return (None, painter.gpu.is_some());
                 };
@@ -445,13 +499,17 @@ impl Renderer {
                         painter.stop();
                         Err(anyhow!("no project is open"))
                     }
-                    Some((world, dir)) => painter.draw(&world, &dir, &view),
+                    Some((world, dir)) => {
+                        let hurry = || task.gives_way && !jobs.0.lock().window.is_empty();
+                        painter.draw(&world, &dir, &task, &hurry)
+                    }
                 };
-                let picture = picture.map(|mut p| {
+                let picture = picture.map(|p| {
+                    let mut p = p?;
                     p.stats.millis = start.elapsed().as_secs_f32() * 1000.0;
-                    p
+                    Some(p)
                 });
-                (Some(picture), painter.gpu.is_some())
+                (picture.transpose(), painter.gpu.is_some())
             });
             // After a panic the card may be in any state.
             catch_unwind(AssertUnwindSafe(|| painter.stop())).is_ok()
@@ -547,6 +605,9 @@ impl Renderer {
         list.push_back(Job {
             view,
             reply: Box::new(reply),
+            asked: Instant::now(),
+            for_window,
+            pauses: 0,
         });
         self.queue.1.notify_one();
     }
@@ -584,19 +645,63 @@ mod tests {
         }
     }
 
+    fn job(for_window: bool, reply: impl FnOnce(Result<Picture>) + Send + 'static) -> Job {
+        Job { view: view(), reply: Box::new(reply), asked: Instant::now(), for_window, pauses: 0 }
+    }
+
+    #[test]
+    fn the_person_goes_first_while_a_picture_for_an_agent_is_made() {
+        let jobs = Jobs::default();
+        let (tell, told) = std::sync::mpsc::channel();
+        let say = |who: &'static str| {
+            let (tell, jobs) = (tell.clone(), jobs.clone());
+            move |p: Result<Picture>| {
+                tell.send((who, p.err().unwrap().to_string())).unwrap();
+                jobs.0.lock().closed = who == "agent";
+            }
+        };
+        jobs.0.lock().agents.push_back(job(false, say("agent")));
+        let mut portions = 0;
+        work_off(&jobs, |task| {
+            let Some(task) = task else { return (None, false) };
+            if task.for_window {
+                return (Some(Err(anyhow!("drawn after {portions}"))), false);
+            }
+            portions += 1;
+            // The person moves all the time.
+            jobs.0.lock().window.push_back(job(true, say("window")));
+            let done = !task.gives_way;
+            (done.then(|| Err(anyhow!("drawn after {portions}"))), false)
+        });
+        let said: Vec<_> = told.try_iter().collect();
+        assert_eq!(said.len() as u32, MOST_PAUSES + 1);
+        assert_eq!(said[0], ("window", "drawn after 1".into()));
+        assert_eq!(*said.last().unwrap(), ("agent", format!("drawn after {}", MOST_PAUSES + 1)));
+    }
+
+    #[test]
+    fn a_picture_that_gave_way_is_answered_when_the_program_closes() {
+        let jobs = Jobs::default();
+        let (tell, told) = std::sync::mpsc::channel();
+        jobs.0.lock().agents.push_back(job(false, move |p| tell.send(p.err().unwrap().to_string()).unwrap()));
+        work_off(&jobs, |_| {
+            jobs.0.lock().closed = true;
+            (None, false)
+        });
+        assert_eq!(told.try_recv().unwrap(), "the program is closing");
+    }
+
     #[test]
     fn a_panic_while_drawing_answers_everybody_who_waits() {
         let jobs = Jobs::default();
         let (tell, told) = std::sync::mpsc::channel();
         for who in ["first", "second"] {
             let tell = tell.clone();
-            jobs.0.lock().agents.push_back(Job {
-                view: view(),
-                reply: Box::new(move |p| {
-                    tell.send((who, p.err().unwrap().to_string())).unwrap();
-                    panic!("nobody listens to {who}");
-                }),
-            });
+            let reply = move |p: Result<Picture>| {
+                tell.send((who, p.err().unwrap().to_string())).unwrap();
+                panic!("nobody listens to {who}");
+            };
+            jobs.0.lock().agents.push_back(job(false, reply));
         }
         work_off(&jobs, |_| panic!("no such texture"));
         let said: Vec<_> = told.try_iter().collect();

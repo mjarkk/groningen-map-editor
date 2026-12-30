@@ -26,7 +26,7 @@ use crate::labels;
 use crate::mcp::Served;
 use crate::online::color_of;
 use crate::overlay;
-use crate::render::{Camera, Mode, Picture, View, game_runs};
+use crate::render::{Camera, Flat, Line, Mode, Picture, View, game_runs};
 use crate::session::{Agent, Eyes, Session};
 use crate::update::{self, State};
 use shared::grid::Tile;
@@ -36,6 +36,8 @@ mod download;
 mod enter;
 mod feedback;
 
+/// So long a picture waits for those who work on the world. The person who looks around must not notice them.
+const PATIENCE: Duration = Duration::from_millis(3);
 /// Often enough to see edits come in, rare enough to cost nothing when nobody works.
 pub(crate) const LOOK_FOR_CHANGES: Duration = Duration::from_millis(150);
 const WIDEST_IN_MOTION: f32 = 1600.0;
@@ -239,6 +241,8 @@ struct Editor {
     camera: Camera,
     speed: f32,
     keys: HashSet<String>,
+    /// Shift is held.
+    fast: bool,
     last_step: Option<Instant>,
     drag: Option<Point<Pixels>>,
     moved: Instant,
@@ -247,6 +251,11 @@ struct Editor {
     frame: Option<Arc<RenderImage>>,
     drawn: Option<Key>,
     waiting: bool,
+    /// The last picture is on the screen.
+    painted: bool,
+    /// What was drawn over the map from what is in the world, for when that is being worked on.
+    over: (Vec<Line>, Vec<Flat>),
+    named: Arc<Vec<labels::Label>>,
     problem: Option<SharedString>,
     roads: bool,
     lights: bool,
@@ -512,6 +521,7 @@ impl Editor {
             },
             speed: 30.0,
             keys: HashSet::new(),
+            fast: false,
             last_step: None,
             drag: None,
             moved: Instant::now(),
@@ -519,6 +529,9 @@ impl Editor {
             frame: None,
             drawn: None,
             waiting: false,
+            painted: true,
+            over: Default::default(),
+            named: Default::default(),
             problem: None,
             roads: false,
             lights: false,
@@ -678,8 +691,10 @@ impl Editor {
 
     fn key(&self) -> Option<Key> {
         let dir = self.session.dir()?;
-        // An edit in progress holds the world for a moment; the next tick tries again.
-        let rev = self.session.world().ok()?.try_read()?.rev;
+        // An edit in progress holds the world for a moment. The map of before is good enough to look around in, and the next tick
+        // tries again.
+        let world = self.session.world().ok()?;
+        let rev = world.try_read().map(|w| w.rev).or(self.drawn.as_ref().map(|d| d.rev))?;
         let (bounds, scale) = self.area;
         let (w, h) = (
             f32::from(bounds.size.width) * scale,
@@ -757,37 +772,37 @@ impl Editor {
             flats: vec![],
             on_top: false,
         };
-        {
-            let w = world.read();
-            let agents = self.session.everyone();
+        let agents = self.session.everyone();
+        let now = world.try_read_for(PATIENCE);
+        let fresh = now.is_some();
+        if let Some(w) = now {
+            let (mut lines, mut flats) = (vec![], vec![]);
+            let (c, r) = overlay::center_of(&key.camera);
             if self.roads {
-                let (c, r) = overlay::center_of(&key.camera);
-                overlay::roads(&w, c, r.max(500.0), &mut view.lines, &mut view.flats);
+                overlay::roads(&w, c, r.max(500.0), &mut lines, &mut flats);
             }
             if self.lights {
-                let (c, r) = overlay::center_of(&key.camera);
-                overlay::lights(&w, c, r.max(500.0), &mut view.lines, &mut view.flats);
-                // From above, a lamp hides the light below it.
-                view.on_top = key.camera.flat.is_some();
+                overlay::lights(&w, c, r.max(500.0), &mut lines, &mut flats);
             }
             if self.edits {
-                overlay::fresh_edits(&w, &agents, 300, &mut view.lines);
-            }
-            if self.viewpoints {
-                overlay::viewpoints(&self.elsewhere(&agents), &mut view.lines);
+                overlay::fresh_edits(&w, &agents, 300, &mut lines);
             }
             if self.labelled {
-                let all = labels::read(&w).unwrap_or_default();
-                overlay::labelled(&all, &mut view.lines);
-                // Lines are all on top or none: from above, roofs would hide the outlines.
-                view.on_top |= key.camera.flat.is_some();
+                self.named = labels::known(&w).unwrap_or_default();
+                overlay::labelled(&self.named, &mut lines);
             }
-            if self.bordered {
-                overlay::tiles(&self.session.online.overview(), &key.camera, &mut view.lines);
-                view.on_top |= key.camera.flat.is_some();
-            }
-            self.draw_pins(&key, &mut view);
+            self.over = (lines, flats);
         }
+        (view.lines, view.flats) = self.over.clone();
+        if self.viewpoints {
+            overlay::viewpoints(&self.elsewhere(&agents), &mut view.lines);
+        }
+        if self.bordered {
+            overlay::tiles(&self.session.online.overview(), &key.camera, &mut view.lines);
+        }
+        // Lines are all on top or none. From above, roofs would hide the outlines, and a lamp the light below it.
+        view.on_top = key.camera.flat.is_some() && (self.lights || self.labelled || self.bordered);
+        self.draw_pins(&key, &mut view);
         self.waiting = true;
         self.drawn = Some(key);
         let (tx, rx) = futures::channel::oneshot::channel();
@@ -803,8 +818,13 @@ impl Editor {
                         width,
                         height,
                         pixels,
+                        rev,
                         ..
                     })) => {
+                        if let Some(drawn) = &mut this.drawn {
+                            // Of a world that was being worked on it shows what was there before: then a new one is wanted.
+                            drawn.rev = if fresh { rev } else { 0 };
+                        }
                         this.problem = None;
                         let old =
                             std::mem::replace(&mut this.frame, image_of(width, height, pixels));
@@ -814,6 +834,12 @@ impl Editor {
                     }
                     Ok(Err(e)) => this.problem = Some(format!("{e:#}").into()),
                     Err(_) => {}
+                }
+                // The next one can be made while the window shows this one, but no more than one ahead.
+                let painted = std::mem::replace(&mut this.painted, false);
+                if painted && this.map_shown() && this.moving() && this.problem.is_none() {
+                    this.fly();
+                    this.request_picture(cx);
                 }
                 cx.notify();
             })
@@ -911,6 +937,15 @@ impl Editor {
     }
 
     fn step(&mut self, window: &mut Window) {
+        self.fast = window.modifiers().shift;
+        self.fly();
+        if !self.keys.is_empty() {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Moves as far as the keys that are held do since the last time.
+    fn fly(&mut self) {
         let time = self
             .last_step
             .replace(Instant::now())
@@ -921,7 +956,7 @@ impl Editor {
         }
         let held = |k: &str| self.keys.contains(k) as i32 as f32;
         let (right, up, forward) = self.camera.axes();
-        let fast = if window.modifiers().shift { 4.0 } else { 1.0 };
+        let fast = if self.fast { 4.0 } else { 1.0 };
         let shift = match self.camera.flat {
             Some(size) => {
                 (right * (held("d") - held("a")) + up * (held("w") - held("s"))) * size * 0.6
@@ -934,7 +969,6 @@ impl Editor {
             }
         };
         self.shift(shift * time * fast);
-        window.request_animation_frame();
     }
 
     fn shift(&mut self, by: Vec3) {
@@ -1031,11 +1065,10 @@ impl Editor {
 
     /// Names of streets, areas and spots over the picture.
     fn place_names(&self, w: f32, h: f32) -> Vec<Label> {
-        let Some(world) = self.session.world().ok().filter(|_| self.labelled) else {
+        if !self.labelled {
             return vec![];
-        };
-        let all = labels::read(&world.read()).unwrap_or_default();
-        overlay::names(&all, &self.camera, (w, h), 60)
+        }
+        overlay::names(&self.named, &self.camera, (w, h), 60)
             .into_iter()
             .map(|(text, x, y)| Label {
                 x: (x - text.chars().count() as f32 * 3.5 - 8.0).max(0.0),
@@ -1924,6 +1957,7 @@ impl Render for Editor {
             self.download_open = false;
             window.focus(&self.focus, cx);
         }
+        self.painted = true;
         if self.map_shown() {
             self.request_picture(cx);
         }

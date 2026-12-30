@@ -14,6 +14,7 @@ use shared::grid::Place;
 
 use crate::files::{LevelFile, LevelFiles};
 use crate::geom::Lookup;
+use crate::near::Near;
 
 /// Detail number of hidden collision geometry (`Colmesh-1` in the level files).
 pub const COLLISION_DETAIL: i32 = -1;
@@ -551,6 +552,9 @@ pub struct World {
     pub open: Option<BTreeSet<Place>>,
     /// Those that they changed since the tile was fetched or published.
     pub touched: BTreeSet<Place>,
+    /// How many times a save put shapes elsewhere, which is no change of the map.
+    pub moves: u64,
+    pub near: Near,
 }
 
 /// How much old geometry a project keeps for undo, unless `undo_gb` in its project.json says otherwise.
@@ -582,7 +586,15 @@ impl World {
             undo_bytes: self.undo_bytes,
             open: self.open.clone(),
             touched: self.touched.clone(),
+            moves: self.moves,
+            near: Near::default(),
         }
+    }
+
+    /// The changes after `rev`; None when the history does not have all of them.
+    pub fn since(&self, rev: u64) -> Option<&[Arc<Change>]> {
+        let new = &self.history[self.history.partition_point(|c| c.rev <= rev)..];
+        (Some(new.len() as u64) == self.rev.checked_sub(rev)).then_some(new)
     }
 
     /// What the program itself does. People and agents go through `change`, which looks whether they may.
@@ -688,6 +700,7 @@ impl World {
     /// GB per hour of work.
     pub fn read_from_pack(&mut self, saved: &[(Arc<Shape>, Shape)]) {
         let mut new: HashMap<*const Shape, Arc<Shape>> = HashMap::new();
+        self.moves += u64::from(!saved.is_empty());
         for (old, shape) in saved {
             new.insert(
                 Arc::as_ptr(old),
