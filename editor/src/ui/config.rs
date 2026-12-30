@@ -12,7 +12,7 @@ use gpui_kit_assets::IconName;
 
 use shared::grid::Place;
 
-use super::{Editor, Watching, dot, segmented};
+use super::{Editor, SAVE_KEYS, Watching, dot, segmented};
 use crate::model::now;
 use crate::online::{Shown, color_of};
 use crate::render::Camera;
@@ -365,18 +365,18 @@ impl Editor {
         let autosave = segmented("autosave", &choices, minutes, cx, |this, minutes, cx| {
             this.work(cx, move |s| s.set_autosave(minutes))
         });
-        let line = |first: bool, title: &'static str, about: &'static str| {
+        let line = |first: bool, title: &'static str, about: &str| {
             look.row(first).child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().child(title))
-                    .child(look.note(about)),
+                    .child(look.note(about.to_owned())),
             )
         };
         let card = look
             .card()
-            .child(line(true, "Autosave", "On this computer only; publishing is what the others get. Ctrl+S saves at once").child(autosave))
+            .child(line(true, "Autosave", &format!("On this computer only; publishing is what the others get. {SAVE_KEYS} saves at once")).child(autosave))
             .child(
                 line(false, "Export", "Write the BeamNG level to a folder").child(
                     Button::new("export")

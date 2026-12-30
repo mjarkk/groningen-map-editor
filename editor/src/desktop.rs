@@ -90,7 +90,7 @@ fn add_to_menu(_: &Path) -> Result<()> {
 </dict>
 </plist>
 "#,
-        version = env!("CARGO_PKG_VERSION")
+        version = crate::update::version()
     );
     let contents = bundle()?.join("Contents");
     write(&contents.join("Resources/icon.icns"), ICON)?;

@@ -47,7 +47,8 @@ Under construction.
 - [x] Server and web page
 - [x] Edits outside your own tiles are refused
 - [x] Agents claim, fetch and publish; the window shows everybody's tiles and agents
-- [ ] The editor on Windows and macOS. It was tried on Linux only: the parts for macOS come from the old program, those for Windows are new
+- [x] The editor on Linux and macOS
+- [ ] The editor on Windows. It is new and was not tried yet
 - [ ] The way back into BeamNG
 
 ## How the map is stored
