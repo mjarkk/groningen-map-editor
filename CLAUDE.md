@@ -18,7 +18,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
 - From before: `model.rs` world, objects, shapes, changes and undo; `store.rs` project folder on disk; `session.rs` the open project and agents; `mcp.rs` the tools;
   `edit.rs`, `build.rs` (Lua shapes), `sandbox.rs` in which their scripts run, `check.rs`; `assemble.rs` build files (docs/build-file.md); `overlay.rs` borders, names and
-  viewpoints drawn into the world; `render/` own wgpu renderer on its own thread; `ui.rs` and `ui/` the window (GPUI): `enter.rs` signing in, `config.rs` the Config page.
+  viewpoints drawn into the world; `render/` own wgpu renderer on its own thread; `ui.rs` and `ui/` the window (GPUI): `enter.rs` signing in, `config.rs` the Config page, `download.rs` how far a download of tiles is.
 
 ## Rules
 

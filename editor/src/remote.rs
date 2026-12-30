@@ -1,7 +1,7 @@
 //! The other side of `docs/server.md`: asking the server, and fetching and sending the files that it gives addresses for.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -197,6 +197,7 @@ impl Server {
         let missing = || -> Vec<&Blob> { want.iter().filter(|b| !blobs.has(b)).collect() };
         let all: u64 = missing().iter().map(|b| b.size).sum();
         let done = AtomicU64::new(0);
+        progress(0, all);
         self.again(missing, |list| {
             let names: Vec<Sha> = list.iter().map(|b| b.sha256.clone()).collect();
             let at: Downloads = self.ask("/downloads", Some(&WantDownloads { blobs: names }))?;
@@ -204,22 +205,39 @@ impl Server {
             side_by_side(list, |b| {
                 let from = find(b)
                     .with_context(|| format!("the server gave no address for {}", b.sha256))?;
-                self.fetch_one(b, from, blobs)?;
-                progress(done.fetch_add(b.size, Ordering::Relaxed) + b.size, all);
-                Ok(())
+                let mut came = 0;
+                let fetched = self.fetch_one(b, from, blobs, &mut |n| {
+                    came += n;
+                    progress(done.fetch_add(n, Ordering::Relaxed) + n, all);
+                });
+                if fetched.is_err() {
+                    // It comes again from its beginning.
+                    progress(done.fetch_sub(came, Ordering::Relaxed) - came, all);
+                }
+                fetched
             })
         })
     }
 
-    fn fetch_one(&self, b: &Blob, from: &Download, blobs: &Blobs) -> Result<()> {
+    fn fetch_one(&self, b: &Blob, from: &Download, blobs: &Blobs, came: &mut dyn FnMut(u64)) -> Result<()> {
         // The address holds a signature, so it stays out of messages. The token goes to nobody but the server.
-        let got = || -> Result<()> {
+        let mut got = || -> Result<()> {
             let mut answer = self.agent.get(&from.url).call()?;
             if !answer.status().is_success() {
                 bail!("the storage answered with {}", answer.status());
             }
-            let body = answer.body_mut().with_config();
-            blobs.take(b, &body.limit(b.size + 1).read_to_vec()?)
+            let mut body = answer.body_mut().with_config().limit(b.size + 1).reader();
+            let (mut bytes, mut part) = (vec![], vec![0; 1 << 16]);
+            loop {
+                match body.read(&mut part)? {
+                    0 => break,
+                    n => {
+                        bytes.extend_from_slice(&part[..n]);
+                        came(n as u64);
+                    }
+                }
+            }
+            blobs.take(b, &bytes)
         };
         got().with_context(|| format!("cannot fetch {}", b.sha256))
     }

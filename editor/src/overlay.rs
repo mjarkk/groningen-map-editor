@@ -202,7 +202,12 @@ pub fn tiles(all: &Overview, camera: &Camera, lines: &mut Vec<Line>) {
 }
 
 /// Names of the tiles in a view from above, and who claimed them, as (text, colour, x, y): at the top left of what is in view of each.
-pub fn tile_names(all: &Overview, camera: &Camera, (width, height): (f32, f32)) -> Vec<(String, [f32; 3], f32, f32)> {
+pub fn tile_names(
+    all: &Overview,
+    coming: &[shared::grid::Place],
+    camera: &Camera,
+    (width, height): (f32, f32),
+) -> Vec<(String, [f32; 3], f32, f32)> {
     if camera.flat.is_none() {
         return vec![];
     }
@@ -222,9 +227,11 @@ pub fn tile_names(all: &Overview, camera: &Camera, (width, height): (f32, f32)) 
         let mut texts = match by {
             Some(by) => vec![format!("{tile} · {by}"), by.to_owned()],
             None => vec![tile.to_string()],
+        };
+        if coming.contains(p) {
+            texts.insert(0, format!("{tile} · downloading"));
         }
-        .into_iter();
-        Some((texts.find(|t| fits(t))?, by.map_or(FREE, color_of), left, top))
+        Some((texts.into_iter().find(|t| fits(t))?, by.map_or(FREE, color_of), left, top))
     });
     named.collect()
 }

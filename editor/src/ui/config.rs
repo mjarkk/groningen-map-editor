@@ -277,8 +277,12 @@ impl Editor {
                     .child(div().text_sm().child(format!("{current} of {there} tiles are here in their latest version")))
                     .child(look.note("Claiming a tile also gets it, with the tiles around it")),
             )
-            .when(current < there, |d| {
-                d.child(self.fetch_button("fetch-all", format!("Fetch {}", there - current)).small().outline())
+            .map(|d| match online.download() {
+                Some(download) => d.child(self.download_line(&download)),
+                None if current < there => {
+                    d.child(self.fetch_button("fetch-all", format!("Fetch {}", there - current)).small().outline())
+                }
+                None => d,
             });
         let show = |id: &'static str, i: usize, place: Place, cx: &mut Context<Self>| {
             Button::new((id, i))

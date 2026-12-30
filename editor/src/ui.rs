@@ -32,6 +32,7 @@ use crate::update::{self, State};
 use shared::grid::Tile;
 
 mod config;
+mod download;
 mod enter;
 
 /// Often enough to see edits come in, rare enough to cost nothing when nobody works.
@@ -272,6 +273,10 @@ struct Editor {
     sped: Option<Instant>,
     news: News,
     copied: bool,
+    /// More is shown about the download that goes on.
+    download_open: bool,
+    /// As last drawn, to notice that one ended.
+    downloading: bool,
     outdated: bool,
     update: State,
     _tick: Task<()>,
@@ -505,6 +510,7 @@ impl Editor {
                     if changed
                         || slowed
                         || this.busy()
+                        || this.downloading != this.session.online.download().is_some()
                         || this.says() != this.notice.text
                         || this.stale()
                     {
@@ -566,6 +572,8 @@ impl Editor {
             sped: None,
             news: Default::default(),
             copied: false,
+            download_open: false,
+            downloading: false,
             outdated: false,
             update: State::default(),
             _tick: tick,
@@ -869,7 +877,8 @@ impl Editor {
     /// Whether what is over the window can go. What went wrong stays until it is dismissed.
     fn stale(&self) -> bool {
         !self.notice.gone
-            && !self.busy()
+            // A download has a place of its own.
+            && (!self.busy() || self.downloading)
             && self.notice.since.elapsed() > NOTICE
             && self.problem.is_none()
             && self.session.renderer.fault().is_none()
@@ -1143,7 +1152,9 @@ impl Editor {
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let mut all = self.place_names(w, h);
         if self.bordered {
-            let tiles = overlay::tile_names(&self.session.online.overview(), &self.camera, (w, h));
+            let online = &self.session.online;
+            let coming = online.download().map_or(vec![], |d| d.tiles);
+            let tiles = overlay::tile_names(&online.overview(), &coming, &self.camera, (w, h));
             all.extend(tiles.into_iter().map(|(text, color, x, y)| Label {
                 x,
                 y,
@@ -1614,6 +1625,7 @@ impl Editor {
                     this.work(cx, move |_| session.restart())
                 }))
         });
+        let download = self.session.online.download().map(|d| self.download_button(&d, cx));
         h_flex()
             .flex_1()
             .pr_3()
@@ -1627,7 +1639,7 @@ impl Editor {
                     .when(open, |d| d.child(saved)),
             )
             .when(open, |d| d.child(views))
-            .child(h_flex().flex_1().justify_end().children(restart))
+            .child(h_flex().flex_1().min_w_0().justify_end().gap_3().children(download).children(restart))
     }
 
     fn show(&mut self, layer: usize, on: bool, cx: &mut Context<Self>) {
@@ -1824,12 +1836,16 @@ impl Editor {
             .border_1()
             .border_color(border)
             .bg(background)
-            .shadow_lg()
-            .child(div().child("The map is not on this computer yet"))
-            .child(div().text_xs().text_color(muted).text_center().child(
-                "The whole city is a download of a few GB. Agents can also claim a tile now, and get only that one and the tiles around it.",
-            ))
-            .child(self.fetch_button("fetch-first", format!("Fetch all {there} tiles")).primary());
+            .shadow_lg();
+        let card = match self.session.online.download() {
+            Some(d) => self.download_card(card, &d, cx),
+            None => card
+                .child(div().child("The map is not on this computer yet"))
+                .child(div().text_xs().text_color(muted).text_center().child(
+                    "The whole city is a download of a few GB. Agents can also claim a tile now, and get only that one and the tiles around it.",
+                ))
+                .child(self.fetch_button("fetch-first", format!("Fetch all {there} tiles")).primary()),
+        };
         Some(div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(card))
     }
 
@@ -2031,6 +2047,12 @@ impl Render for Editor {
         self.follow_agent();
         self.tell_view();
         self.hear();
+        self.downloading = self.session.online.download().is_some();
+        if self.download_open && !self.downloading {
+            // What had the keys is gone.
+            self.download_open = false;
+            window.focus(&self.focus, cx);
+        }
         if self.map_shown() {
             self.request_picture(cx);
         }
