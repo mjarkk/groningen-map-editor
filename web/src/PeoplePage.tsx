@@ -46,6 +46,7 @@ export function PeoplePage({ call, me, here, now }: Props) {
   const minute = Math.floor(now / 60)
   useEffect(() => void load(), [load, minute])
 
+  const active = people?.some((person) => person.days.length > 0)
   const at = (person: Person) => `/people/${encodeURIComponent(person.name)}`
   const add = (event: FormEvent) => {
     event.preventDefault()
@@ -124,7 +125,7 @@ export function PeoplePage({ call, me, here, now }: Props) {
       {people?.length === 0 && <p>Nobody has access yet except the owner.</p>}
       {people && people.length > 0 && (
         <>
-          <Legend />
+          {active && <Legend />}
           <ul className="people">
             {people.map((person) => {
               const { name: who, last_seen: seen } = person
@@ -177,7 +178,7 @@ export function PeoplePage({ call, me, here, now }: Props) {
               )
             })}
           </ul>
-          <Numbers people={people} />
+          {active && <Numbers people={people} />}
         </>
       )}
       {fresh && <Fresh token={fresh} onClose={() => setFresh(null)} />}
