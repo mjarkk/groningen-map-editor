@@ -82,6 +82,13 @@ INSERT INTO feedback_changed SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM feedback_c
 CREATE TRIGGER IF NOT EXISTS feedback_made AFTER INSERT ON feedback BEGIN UPDATE feedback_changed SET number = number + 1; END;
 CREATE TRIGGER IF NOT EXISTS feedback_resolved AFTER UPDATE ON feedback BEGIN UPDATE feedback_changed SET number = number + 1; END;
 CREATE TRIGGER IF NOT EXISTS feedback_deleted AFTER DELETE ON feedback BEGIN UPDATE feedback_changed SET number = number + 1; END;
+CREATE TABLE IF NOT EXISTS active_days (
+    name TEXT NOT NULL COLLATE NOCASE REFERENCES people ON DELETE CASCADE,
+    day INTEGER NOT NULL,
+    downloaded INTEGER NOT NULL,
+    uploaded INTEGER NOT NULL,
+    PRIMARY KEY (name, day)
+) STRICT, WITHOUT ROWID;
 ";
 
 pub fn open(path: &Path) -> Result<Connection, String> {

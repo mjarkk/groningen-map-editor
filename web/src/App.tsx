@@ -161,7 +161,7 @@ function Inside({ token, onLeave }: { token: string; onLeave: (reason: string) =
         </p>
       )}
       {shown === 'map' && <MapPage {...{ call, me, tiles, byId, refresh }} people={presence.people} />}
-      {shown === 'people' && <PeoplePage call={call} me={me} />}
+      {shown === 'people' && <PeoplePage {...{ call, me }} here={presence.people} now={presence.now} />}
     </>
   )
 }

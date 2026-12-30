@@ -23,17 +23,18 @@ use tokio_util::io::ReaderStream;
 
 use crate::api::{Answer, Content, Fault};
 use crate::app::{App, Token};
+use crate::days;
 use crate::db::Text;
 use crate::people::Caller;
 use crate::storage::{self, AT_ONCE, Folder, Found, Storage, WORKS_FOR};
 
-/// Remembers that exactly this file is in the storage.
-pub fn set_verified(tx: &Transaction, blob: &Blob) -> Result<(), Fault> {
-    tx.execute(
-        "UPDATE blobs SET verified = 1, size = ? WHERE sha256 = ? AND NOT deleting",
+/// Remembers that exactly this file is in the storage. False when that was known, or when it is being deleted.
+pub fn set_verified(tx: &Transaction, blob: &Blob) -> rusqlite::Result<bool> {
+    let set = tx.execute(
+        "UPDATE blobs SET verified = 1, size = ? WHERE sha256 = ? AND NOT deleting AND NOT verified",
         params![blob.size, Text(&blob.sha256)],
     )?;
-    Ok(())
+    Ok(set == 1)
 }
 
 fn check_count(blobs: usize) -> Result<(), Fault> {
@@ -52,7 +53,7 @@ pub async fn downloads(
     Content(wish): Content<WantDownloads>,
 ) -> Answer<Downloads> {
     let share = app.clone();
-    app.change_as(token, Role::Viewer, move |tx, _, now| {
+    app.change_as(token, Role::Viewer, move |tx, caller, now| {
         check_count(wish.blobs.len())?;
         let mut find =
             tx.prepare("SELECT size FROM blobs WHERE sha256 = ? AND verified AND NOT deleting")?;
@@ -75,6 +76,8 @@ pub async fn downloads(
             let error = format!("{} of these files are not in the storage.", missing.len());
             return Err(Fault::new(Code::NotFound, error).missing(missing));
         }
+        let bytes = blobs.iter().map(|b| b.size).sum();
+        days::count(tx, &caller.name, now, bytes, 0)?;
         let expires = now + WORKS_FOR;
         Ok(Json(Downloads { expires, blobs }))
     })
@@ -163,6 +166,7 @@ pub async fn uploads(
     let share = app.clone();
     app.change_as(token, Role::Member, move |tx, caller, now| {
         may_upload(&share, tx, caller, now)?;
+        let mut arrived = 0;
         for Unsure { blob, announced } in &there {
             // One that was announced and is unknown now was deleted since it was looked at.
             if !announced {
@@ -171,8 +175,12 @@ pub async fn uploads(
                     params![Text(&blob.sha256), blob.size, now],
                 )?;
             }
-            set_verified(tx, blob)?;
+            // One that was put in the storage beforehand did not come from this person now.
+            if set_verified(tx, blob)? && *announced {
+                arrived += blob.size;
+            }
         }
+        days::count(tx, &caller.name, now, 0, arrived)?;
         let (mut present, mut wanted) = (Vec::new(), Vec::new());
         for blob in blobs {
             let known = known(tx, &blob.sha256)?;

@@ -55,7 +55,7 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 | `POST /feedback/<id>/resolve` `{"resolved", "note"?}` | `Feedback`; who left it, a member or an admin. `false` opens it again. What is so already stays as it was |
 | `POST /feedback/<id>/delete` `{}` | `{}`; who left it, or an admin |
 | `POST /restore` `{"tile", "version"}` | `{"tile": Tile}`; admin; refused while another has the claim |
-| `GET /people` | `{"people": [{"name", "role", "since", "last_seen"?}]}`; admin |
+| `GET /people` | `{"people": [{"name", "role", "since", "last_seen"?, "days": [{"day", "published", "downloaded", "uploaded"}]}]}`; admin |
 | `POST /people` `{"name", "role"}` | `{"name", "role", "token"}`; admin |
 | `POST /people/<name>/token` | `{"name", "role", "token"}`; the old one stops at once |
 | `PUT /people/<name>` `{"role"}` | the person |
@@ -68,6 +68,11 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 **Feedback** is what somebody thinks is wrong or missing at a place. It is kept in the database of the server and is no part of a tile, so that it can be left on the
 work of others. `feedback` of `/presence` differs after every change of it, as `changed` does for the tiles; a server from before has no such number. The numbers of
 deleted feedback are not used again. An editor shows it only within 150 m, or from above in a picture of at most 600 m high.
+
+**Days**: what somebody did on each of the last 3 days (`LAST_DAYS`) on which they were active: their agents worked, or files went to or from them. `day` is its start, in
+UTC; the newest is first. `published` is how many versions of tiles they made, without those they restored; the other two are bytes. The server counts this itself, so it
+needs nothing from the editor: a download when it gives out the address, also when it is broken off afterwards, and an upload when it finds the file in the storage. The
+owner is not counted.
 
 **Presence**: an editor tells where its agents look and what they do, every 3 seconds while they work and every 20 seconds otherwise. That takes the place of what it
 told before, and is forgotten 45 seconds after the last word (`PRESENT`), or at once with an empty list. It is kept in memory only, never on disk. Only the place of the viewpoint

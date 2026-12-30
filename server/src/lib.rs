@@ -5,6 +5,7 @@ pub mod app;
 pub mod blobs;
 pub mod claims;
 pub mod config;
+pub mod days;
 pub mod db;
 pub mod feedback;
 pub mod page;

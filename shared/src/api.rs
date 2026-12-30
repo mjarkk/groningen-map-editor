@@ -278,6 +278,22 @@ pub struct Person {
     pub since: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<u64>,
+    /// The last [`LAST_DAYS`] on which their agents worked or files went to or from them, newest first.
+    #[serde(default)]
+    pub days: Vec<ActiveDay>,
+}
+
+pub const LAST_DAYS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveDay {
+    /// Its start, in UTC.
+    pub day: u64,
+    /// Versions of tiles, without those that were restored.
+    pub published: u64,
+    /// Bytes.
+    pub downloaded: u64,
+    pub uploaded: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

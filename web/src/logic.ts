@@ -15,6 +15,13 @@ export function count(n: number, one: string): string {
   return `${n} ${one}${n === 1 ? '' : 's'}`
 }
 
+const MB = 2 ** 20
+const GB = 2 ** 30
+
+export function amount(bytes: number): string {
+  return bytes < GB ? `${Math.ceil(bytes / MB)} MB` : `${(bytes / GB).toFixed(1)} GB`
+}
+
 export function timeLeft(seconds: number): string {
   if (seconds < 60) return 'less than a minute'
   if (seconds < 3600) return count(Math.floor(seconds / 60), 'minute')

@@ -17,6 +17,7 @@ use shared::province;
 use crate::api::{Answer, Content, Fault};
 use crate::app::{App, Token};
 use crate::blobs;
+use crate::days;
 use crate::db::Text;
 use crate::people::Caller;
 use crate::storage::AT_ONCE;
@@ -361,7 +362,7 @@ pub async fn publish(
             may_publish(&share, tx, caller, &ask, now)
         })
         .await?;
-    verify(&app, unverified).await?;
+    verify(&app, token, unverified).await?;
 
     // Meanwhile anything may have changed, so all of it is checked again.
     let share = app.clone();
@@ -396,8 +397,8 @@ pub async fn publish(
     Ok(Json(published))
 }
 
-/// Looks in the storage whether these files are there, and remembers which are.
-async fn verify(app: &App, blobs: Vec<Blob>) -> Result<(), Fault> {
+/// Looks in the storage whether these files are there, and remembers which are, as uploaded by this person.
+async fn verify(app: &App, token: Token, blobs: Vec<Blob>) -> Result<(), Fault> {
     let now = app.now();
     let looks: Vec<(Blob, Result<bool, String>)> = stream::iter(blobs)
         .map(|blob| async move {
@@ -415,10 +416,14 @@ async fn verify(app: &App, blobs: Vec<Blob>) -> Result<(), Fault> {
             Err(e) => failed = Some(e),
         }
     }
-    app.change(move |tx, _| {
-        there
-            .iter()
-            .try_for_each(|blob| blobs::set_verified(tx, blob))
+    app.change_as(token, Role::Member, move |tx, caller, now| {
+        let mut arrived = 0;
+        for blob in &there {
+            if blobs::set_verified(tx, blob)? {
+                arrived += blob.size;
+            }
+        }
+        Ok(days::count(tx, &caller.name, now, 0, arrived)?)
     })
     .await?;
     if let Some(e) = failed {

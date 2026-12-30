@@ -597,7 +597,7 @@ aside section + section {
 /* People */
 
 .page {
-  width: min(56rem, 100%);
+  width: min(62rem, 100%);
   margin: 0 auto;
   padding: 1rem;
   overflow-y: auto;
@@ -614,25 +614,194 @@ aside section + section {
   flex: 1 1 12rem;
 }
 
-.people li {
+.icon {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  vertical-align: -0.2rem;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.measures {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.6rem 0;
-  border-top: 1px solid var(--line);
+  gap: 0.25rem 1.1rem;
+}
+
+.people {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.people li {
+  display: grid;
+  grid-template: 'face name charts manage' / auto minmax(7rem, 1fr) auto auto;
+  align-items: center;
+  gap: 0.6rem 1.25rem;
+  padding: 0.8rem 1rem;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.face {
+  grid-area: face;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2.9rem;
+  height: 2.9rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--tint) 20%, var(--paper));
+  border: 2px solid var(--tint);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.face.here::after {
+  content: '';
+  position: absolute;
+  right: -0.2rem;
+  bottom: -0.2rem;
+  width: 0.95rem;
+  height: 0.95rem;
+  border: 2px solid var(--paper);
+  border-radius: 50%;
+  background: var(--free);
 }
 
 .people .name {
-  flex: 1 1 16rem;
+  grid-area: name;
+  margin-left: -0.4rem;
+  overflow-wrap: anywhere;
 }
 
-.people .name div {
+.manage {
+  grid-area: manage;
+  display: flex;
+  gap: 0.4rem;
+}
+
+.manage select {
+  width: auto;
+}
+
+.manage button {
+  padding: 0.4rem 0.55rem;
+}
+
+.charts {
+  grid-area: charts;
+  display: flex;
+  gap: 1.25rem;
+}
+
+.chart {
+  display: grid;
+  gap: 0.3rem;
+  /* As wide as three columns, so that the charts of all people are under each other. */
+  width: 7.8rem;
+}
+
+.total {
+  font-size: 1.1rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.total .icon {
   color: var(--soft);
 }
 
-.people select {
-  width: auto;
+.columns {
+  display: flex;
+}
+
+.column {
+  position: relative;
+  width: 2.6rem;
+  text-align: center;
+}
+
+.column small {
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+
+.plot {
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  height: 2.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.plot i {
+  width: 1.25rem;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--tint);
+  transform-origin: bottom;
+}
+
+.column:hover .plot i {
+  background: color-mix(in srgb, var(--tint) 75%, var(--paper));
+}
+
+.tip {
+  position: absolute;
+  z-index: 1;
+  /* Over the date, which it says too. */
+  top: calc(100% - 1.3rem);
+  left: 50%;
+  translate: -50% 0;
+  display: none;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 0.85rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.column:hover .tip {
+  display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plot i {
+    animation: grow 0.5s ease-out;
+  }
+
+  @keyframes grow {
+    from {
+      transform: scaleY(0);
+    }
+  }
+}
+
+summary {
+  color: var(--soft);
+  cursor: pointer;
+}
+
+table {
+  margin-top: 0.5rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 0.25rem 1.25rem 0.25rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
 }
 
 dialog {
@@ -667,5 +836,14 @@ dialog::backdrop {
   aside {
     border-left: 0;
     border-top: 1px solid var(--line);
+  }
+
+  .people li {
+    grid-template: 'face name manage' 'charts charts charts' / auto 1fr auto;
+  }
+
+  .charts {
+    justify-content: space-between;
+    gap: 0.5rem;
   }
 }

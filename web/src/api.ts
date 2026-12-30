@@ -65,6 +65,18 @@ export interface Person {
   role: Role
   since: number
   last_seen?: number
+  /** The last 3 on which their agents worked or files went to or from them, newest first. */
+  days: ActiveDay[]
+}
+
+export interface ActiveDay {
+  /** Its start, in UTC. */
+  day: number
+  /** Versions of tiles, without those that were restored. */
+  published: number
+  /** Bytes. */
+  downloaded: number
+  uploaded: number
 }
 
 export interface NewToken {

@@ -13,7 +13,7 @@ use shared::api::{
 
 use crate::api::{Answer, Content, Fault};
 use crate::app::{App, Token};
-use crate::db;
+use crate::{days, db};
 
 /// By person: when they last said something, and what.
 #[derive(Default)]
@@ -101,9 +101,11 @@ pub async fn tell(
         // An agent that did nothing for an hour keeps nothing, and neither does who may not publish any more.
         if let Some(idle) = here.agents.iter().map(|a| u64::from(a.idle)).min()
             && idle < CLAIM_LASTS
-            && caller.role >= Role::Member
         {
-            share.ends.at_work(tx, &caller.name, idle, now)?;
+            days::count(tx, &caller.name, now.saturating_sub(idle), 0, 0)?;
+            if caller.role >= Role::Member {
+                share.ends.at_work(tx, &caller.name, idle, now)?;
+            }
         }
         // While the database is locked, so that somebody who is just being removed does not come back.
         share.present.tell(&caller.name, here, now);

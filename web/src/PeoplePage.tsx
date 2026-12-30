@@ -1,7 +1,11 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
-import { type Call, type Me, type NewToken, type Person, type Role, sentence } from './api'
+import { Activity, Legend, Numbers } from './Activity'
+import { type Call, type Me, type NewToken, type Person, type PersonAt, type Role, sentence } from './api'
+import { colourOf } from './colours'
 import { day, moment } from './dates'
 import { Confirm, Dialog, type Question } from './Dialog'
+import { Icon } from './Icon'
+import { timeLeft } from './logic'
 import { useAction } from './useAction'
 
 const ROLES: Record<Role, string> = {
@@ -11,7 +15,15 @@ const ROLES: Record<Role, string> = {
 }
 const NAMES = Object.keys(ROLES) as Role[]
 
-export function PeoplePage({ call, me }: { call: Call; me: Me }) {
+interface Props {
+  call: Call
+  me: Me
+  /** Whose editor is open. */
+  here: PersonAt[]
+  now: number
+}
+
+export function PeoplePage({ call, me, here, now }: Props) {
   const [people, setPeople] = useState<Person[] | null>(null)
   const [missing, setMissing] = useState('')
   const [fresh, setFresh] = useState<NewToken | null>(null)
@@ -31,7 +43,8 @@ export function PeoplePage({ call, me }: { call: Call; me: Me }) {
       ),
     [call],
   )
-  useEffect(() => void load(), [load])
+  const minute = Math.floor(now / 60)
+  useEffect(() => void load(), [load, minute])
 
   const at = (person: Person) => `/people/${encodeURIComponent(person.name)}`
   const add = (event: FormEvent) => {
@@ -109,35 +122,64 @@ export function PeoplePage({ call, me }: { call: Call; me: Me }) {
       </form>
 
       {people?.length === 0 && <p>Nobody has access yet except the owner.</p>}
-      <ul className="people">
-        {people?.map((person) => (
-          <li key={person.name}>
-            <div className="name">
-              <b>{person.name}</b> {person.name === me.name && <small>you</small>}
-              <div>
-                Since {day(person.since)}.{' '}
-                {person.last_seen ? `Last seen ${moment(person.last_seen)}.` : 'Never seen.'}
-              </div>
-            </div>
-            <select
-              aria-label={`Role of ${person.name}`}
-              value={person.role}
-              disabled={busy}
-              onChange={(e) => changeRole(person, e.target.value as Role)}
-            >
-              {NAMES.map((r) => (
-                <option key={r}>{r}</option>
-              ))}
-            </select>
-            <button type="button" disabled={busy} onClick={() => askForToken(person)}>
-              New token<span className="hidden"> for {person.name}</span>
-            </button>
-            <button type="button" className="danger" disabled={busy} onClick={() => askToRemove(person)}>
-              Remove<span className="hidden"> {person.name}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      {people && people.length > 0 && (
+        <>
+          <Legend />
+          <ul className="people">
+            {people.map((person) => {
+              const { name: who, last_seen: seen } = person
+              const open = here.some((p) => p.name === who)
+              const ago = seen ? `${timeLeft(Math.max(now - seen, 0))} ago` : 'never seen'
+              const dates = `Since ${day(person.since)}. ${seen ? `Last seen ${moment(seen)}.` : 'Never seen.'}`
+              return (
+                <li key={who} className="person" style={colourOf(who)}>
+                  <span className={open ? 'face here' : 'face'} aria-hidden="true">
+                    {who.slice(0, 1).toUpperCase()}
+                  </span>
+                  <div className="name" title={dates}>
+                    <b>{who}</b> {who === me.name && <small>you</small>}
+                    <br />
+                    <small>{open ? 'editor open' : ago}</small>
+                  </div>
+                  <Activity days={person.days} people={people} />
+                  <div className="manage">
+                    <select
+                      aria-label={`Role of ${who}`}
+                      value={person.role}
+                      disabled={busy}
+                      onChange={(e) => changeRole(person, e.target.value as Role)}
+                    >
+                      {NAMES.map((r) => (
+                        <option key={r}>{r}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      title="New token"
+                      aria-label={`New token for ${who}`}
+                      disabled={busy}
+                      onClick={() => askForToken(person)}
+                    >
+                      <Icon name="key" />
+                    </button>
+                    <button
+                      type="button"
+                      className="danger"
+                      title="Remove"
+                      aria-label={`Remove ${who}`}
+                      disabled={busy}
+                      onClick={() => askToRemove(person)}
+                    >
+                      <Icon name="bin" />
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+          <Numbers people={people} />
+        </>
+      )}
       {fresh && <Fresh token={fresh} onClose={() => setFresh(null)} />}
       {question && <Confirm question={question} onClose={() => setQuestion(null)} />}
     </main>

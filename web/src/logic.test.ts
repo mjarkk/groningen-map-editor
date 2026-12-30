@@ -1,6 +1,7 @@
 import { describe as about, expect, test } from 'vitest'
 import type { Area, TileState } from './api'
 import {
+  amount,
   describe,
   fit,
   kindOf,
@@ -139,4 +140,15 @@ about('the view', () => {
     expect(one?.url).toBe('https://tile.openstreetmap.org/15/16984/10641.png')
     expect([one?.left, one?.width]).toEqual([-123, 256])
   })
+})
+
+test('an amount is in MB or GB, and never 0 when there was something', () => {
+  expect([0, 1, 2 ** 20, 340 * 2 ** 20, 2 ** 30, 1.25 * 2 ** 30].map(amount)).toEqual([
+    '0 MB',
+    '1 MB',
+    '1 MB',
+    '340 MB',
+    '1.0 GB',
+    '1.3 GB',
+  ])
 })

@@ -9,6 +9,7 @@ use shared::api::{Me, NewPerson, NewRole, NewToken, PROTOCOL, People, Person, Ro
 
 use crate::api::{Answer, Content, Fault};
 use crate::app::{App, Token, random};
+use crate::days;
 use crate::db::Text;
 use crate::sign::sha256;
 
@@ -60,6 +61,7 @@ fn person(row: &Row) -> rusqlite::Result<Person> {
         role: row.get::<_, Text<Role>>(1)?.0,
         since: row.get(2)?,
         last_seen: row.get(3)?,
+        days: Vec::new(),
     })
 }
 
@@ -71,9 +73,12 @@ fn find(tx: &Transaction, name: &str) -> Result<Person, Fault> {
             "The owner is set by OWNER_TOKEN on the server and cannot be changed here.",
         ));
     }
-    tx.query_row(&format!("{PERSON} WHERE name = ?"), [name], person)
+    let mut person = tx
+        .query_row(&format!("{PERSON} WHERE name = ?"), [name], person)
         .optional()?
-        .ok_or_else(|| Fault::not_found(format!("There is nobody called {name:?}.")))
+        .ok_or_else(|| Fault::not_found(format!("There is nobody called {name:?}.")))?;
+    person.days = days::last(tx, &person.name)?;
+    Ok(person)
 }
 
 fn check_name(name: &str) -> Result<(), Fault> {
@@ -114,7 +119,12 @@ pub async fn me(State(app): State<App>, token: Token) -> Answer<Me> {
 pub async fn list(State(app): State<App>, token: Token) -> Answer<People> {
     app.change_as(token, Role::Admin, |tx, _, _| {
         let mut rows = tx.prepare(&format!("{PERSON} ORDER BY name"))?;
-        let people = rows.query_map([], person)?.collect::<Result<_, _>>()?;
+        let mut people = rows
+            .query_map([], person)?
+            .collect::<Result<Vec<_>, _>>()?;
+        for person in &mut people {
+            person.days = days::last(tx, &person.name)?;
+        }
         Ok(Json(People { people }))
     })
     .await
