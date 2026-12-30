@@ -23,6 +23,28 @@ program. How the larger map gets back into the game is for later.
 
 All pictures were made by the editor, from the map as it comes out of the tiles.
 
+## Install
+
+Download the package for your computer from [the latest release](https://github.com/mjarkk/groningen-map-editor/releases/latest). You need a graphics card with Vulkan, or a Mac.
+
+| | Package | |
+|---|---|---|
+| Linux | `…-linux-x86_64.zip` | Unpack it and run `./groningen-map-editor --install` once. The editor is then in the menu of programs. Made for Ubuntu 22.04 and all that is newer |
+| Windows | `…-windows-x86_64.zip` | Unpack it and open `groningen-map-editor.exe` |
+| macOS, Apple silicon | `…-macos-aarch64.zip` | Unpack it, and move the app to the folder Applications in your home folder (make it when it is not there) |
+| macOS, Intel | `…-macos-x86_64.zip` | The same |
+
+The program is not signed, for that costs money every year. So the first time your computer warns you:
+
+- **Windows** says "Windows protected your PC". Choose *More info*, then *Run anyway*. Where Smart App Control is on, Windows refuses programs without a signature, and the
+  only way is to build the editor yourself.
+- **macOS** says that Apple could not verify the app. Close the message, open System Settings → Privacy & Security, scroll down, and choose *Open Anyway*.
+
+Every release has the SHA-256 of its packages in `SHA256SUMS`.
+
+After that the editor keeps itself up to date. It looks for a new release when it starts and every six hours, installs it, and shows **Update available** at the top. A click there
+saves and restarts; nothing happens until you click. Config → Map shows the version. GitHub is told nothing but that somebody asks. An editor that you built yourself does not update.
+
 ## Working together
 
 ![The editor: the map from above with the borders of the tiles, who claimed which, and what everybody's agents see](docs/window.jpg)
