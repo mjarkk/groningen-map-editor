@@ -28,7 +28,7 @@ macos-*)
     ;;
 windows-*)
     (cd target/release && 7z a -bd -mx=9 "$(cygpath -w "$package")" groningen-map-editor.exe)
-    unzip -q "$package" -d "$try/package"
+    7z x -bd "-o$(cygpath -w "$try/package")" "$(cygpath -w "$package")"
     LOCALAPPDATA=$(cygpath -w "$try/home") APPDATA=$(cygpath -w "$try/home")
     export LOCALAPPDATA APPDATA
     mkdir -p "$try/home/Microsoft/Windows/Start Menu/Programs"
