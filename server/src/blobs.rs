@@ -145,25 +145,34 @@ pub async fn uploads(
     // An upload that was broken off goes on where it was.
     let now = app.now();
     let share = &app;
-    let looks: Vec<(Blob, Result<Found, String>)> = stream::iter(unsure)
-        .map(|blob| async move {
-            let found = share.storage.look(&blob, now).await;
-            (blob, found)
+    let looks: Vec<(Unsure, Result<Found, String>)> = stream::iter(unsure)
+        .map(|unsure| async move {
+            let found = share.storage.look(&unsure.blob, now).await;
+            (unsure, found)
         })
         .buffer_unordered(AT_ONCE)
         .collect()
         .await;
     let mut there = Vec::new();
-    for (blob, found) in looks {
+    for (unsure, found) in looks {
         if found.map_err(|e| Fault::storage(&e))? == Found::Right {
-            there.push(blob);
+            there.push(unsure);
         }
     }
 
     let share = app.clone();
     app.change_as(token, Role::Member, move |tx, caller, now| {
         may_upload(&share, tx, caller, now)?;
-        there.iter().try_for_each(|blob| set_verified(tx, blob))?;
+        for Unsure { blob, announced } in &there {
+            // One that was announced and is unknown now was deleted since it was looked at.
+            if !announced {
+                tx.execute(
+                    "INSERT INTO blobs (sha256, size, announced) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    params![Text(&blob.sha256), blob.size, now],
+                )?;
+            }
+            set_verified(tx, blob)?;
+        }
         let (mut present, mut wanted) = (Vec::new(), Vec::new());
         for blob in blobs {
             let known = known(tx, &blob.sha256)?;
@@ -193,8 +202,16 @@ pub async fn uploads(
     .await
 }
 
-/// Waits for files that are just being deleted, and gives those that were announced before and may be there by now.
-async fn before_upload(app: &App, token: Token, blobs: &[Blob]) -> Result<Vec<Blob>, Fault> {
+/// A file that may be in the storage.
+struct Unsure {
+    blob: Blob,
+    /// This server knew of it before.
+    announced: bool,
+}
+
+/// Waits for files that are just being deleted, and gives those that may be there without this server knowing it: an upload that
+/// was not published, or one that somebody put in the storage beforehand.
+async fn before_upload(app: &App, token: Token, blobs: &[Blob]) -> Result<Vec<Unsure>, Fault> {
     for _ in 0..50 {
         let (blobs, share) = (blobs.to_vec(), app.clone());
         let ready = app
@@ -204,8 +221,11 @@ async fn before_upload(app: &App, token: Token, blobs: &[Blob]) -> Result<Vec<Bl
                 for blob in blobs {
                     match known(tx, &blob.sha256)? {
                         Some(k) if k.deleting => return Ok(None),
-                        Some(k) if !k.verified => unsure.push(blob),
-                        _ => {}
+                        Some(k) if k.verified => {}
+                        known => unsure.push(Unsure {
+                            blob,
+                            announced: known.is_some(),
+                        }),
                     }
                 }
                 Ok(Some(unsure))

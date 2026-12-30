@@ -224,7 +224,8 @@ async fn people_talk_to_r2_themselves() {
     let sha = [blob(b"manifest").sha256, blob(b"pack").sha256];
     let wish = json!({"note": "", "tiles": [{"tile": A, "base": 0, "manifest": sha[0], "blobs": [sha[1]]}]});
     bench.post(&kim, "/publish", wish).await.good::<Published>();
-    assert_eq!((fake.count("HEAD"), fake.count("GET")), (2, 0));
+    // Once before the upload and once after it.
+    assert_eq!((fake.count("HEAD"), fake.count("GET")), (4, 0));
 
     let downloads: Downloads = bench
         .post(&kim, "/downloads", json!({"blobs": sha}))
@@ -247,7 +248,24 @@ async fn people_talk_to_r2_themselves() {
         .publish(&kim, &[(A, 1, b"manifest")])
         .await
         .good::<Published>();
-    assert_eq!(fake.count("HEAD"), 2);
+    assert_eq!(fake.count("HEAD"), 4);
+}
+
+#[tokio::test]
+async fn what_was_put_in_the_bucket_beforehand_is_not_sent_again() {
+    let (bench, fake, kim) = with_r2().await;
+    let path = |content: &[u8]| format!("/map/blobs/{}", blob(content).sha256);
+    fake.set(|c| {
+        c.files.insert(path(b"there"), b"there".to_vec());
+        c.files.insert(path(b"other"), b"wrong".to_vec());
+    });
+    let uploads = bench.announce(&kim, &[b"there", b"other", b"new"]).await;
+    assert_eq!(uploads.present, [blob(b"there").sha256]);
+    assert_eq!(uploads.blobs.len(), 2);
+    bench
+        .publish(&kim, &[(A, 0, b"there")])
+        .await
+        .good::<Published>();
 }
 
 #[tokio::test]
