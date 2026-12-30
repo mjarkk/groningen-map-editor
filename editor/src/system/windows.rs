@@ -9,7 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, TRUE};
-use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -103,9 +105,15 @@ pub fn end_now() -> ! {
 }
 
 /// This is a program with windows, so what it prints goes nowhere, unless it asks for the terminal it was started from.
+/// Not when another program reads what it prints.
 pub fn look_for_terminal() {
-    // Sound: takes nothing but a number, and it is fine when there is none.
-    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    // Sound: takes and gives nothing but a number, and it is fine when there is no terminal.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
 }
 
 /// Starts another program and ends this one. Returns only when that fails.

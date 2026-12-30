@@ -301,11 +301,11 @@ impl Level {
     }
 }
 
-fn relative(root: &Path, p: &Path) -> String {
-    p.strip_prefix(root)
-        .unwrap_or(p)
-        .to_string_lossy()
-        .into_owned()
+/// The name of a file as the map has it: with `/` between the folders, on Windows too.
+pub(crate) fn relative(root: &Path, p: &Path) -> String {
+    let parts = p.strip_prefix(root).unwrap_or(p).components();
+    let parts: Vec<_> = parts.map(|c| c.as_os_str().to_string_lossy()).collect();
+    parts.join("/")
 }
 
 /// Turns a level folder into a new project folder. The level itself is only read.

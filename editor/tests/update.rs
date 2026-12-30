@@ -97,5 +97,6 @@ fn a_newer_release_is_installed_and_a_wrong_one_is_not() {
     assert!(String::from_utf8_lossy(&good.stdout).contains("9.9.9 is installed"), "{good:?}");
     assert!(fs::read(&program).unwrap() == fs::read(PROGRAM).unwrap());
     assert!(Command::new(&program).arg("--version").status().unwrap().success());
-    fs::remove_dir_all(home).unwrap();
+    // Windows may still hold the program that just ended.
+    fs::remove_dir_all(home).ok();
 }

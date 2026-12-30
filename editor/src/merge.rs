@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde_json::{Map, Value};
 
-use crate::level::{Level, files, files_in, persistent_id, stem};
+use crate::level::{Level, files, files_in, persistent_id, relative, stem};
 use crate::model::{Draft, Material, Object, Shape, World, bounds};
 use crate::store::{Scratch, add_merged_files};
 
@@ -292,7 +292,7 @@ fn plan_files(
     let raw = dir.join("level");
     let mut there: HashSet<String> = HashSet::new();
     for p in files(&raw)? {
-        let name = p.strip_prefix(&raw)?.to_string_lossy().into_owned();
+        let name = relative(&raw, &p);
         there.insert(stem(&name).to_owned());
     }
     let settled: Vec<(&String, String, bool)> = incoming
@@ -723,8 +723,7 @@ mod tests {
             .into_iter()
             .filter(|p| !p.ends_with(".agentic-export.json"))
             .map(|p| {
-                let name = p.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
-                (name, fs::read(p).unwrap())
+                (relative(dir, &p), fs::read(p).unwrap())
             })
             .collect()
     }

@@ -350,7 +350,7 @@ mod tests {
         let package = |system: &str| {
             format!(r#"{{"name": "groningen-map-editor-0.2.0-{system}.zip", "size": 1, "browser_download_url": "https://x/{system}"}}"#)
         };
-        let all = ["linux-x86_64", "windows-x86_64", "macos-aarch64", "macos-x86_64"].map(package).join(",");
+        let all = ["linux-x86_64", "windows-x86_64", "macos-aarch64"].map(package).join(",");
         serde_json::from_str(&format!(r#"{{"tag_name": "{tag}", "assets": [{all}]{more}, "id": 7}}"#)).unwrap()
     }
 
@@ -374,7 +374,8 @@ mod tests {
         let url = |system, arch| r.package(v, system, arch).map(|p| p.browser_download_url.clone());
         assert_eq!(url("linux", "x86_64").unwrap(), "https://x/linux-x86_64");
         assert_eq!(url("macos", "aarch64").unwrap(), "https://x/macos-aarch64");
-        assert!(url("linux", "aarch64").is_err());
+        // Nothing is made for these, so they are offered nothing.
+        assert!(url("linux", "aarch64").is_err() && url("macos", "x86_64").is_err());
         assert!(r.package(version("0.3.0"), "linux", "x86_64").is_err());
     }
 

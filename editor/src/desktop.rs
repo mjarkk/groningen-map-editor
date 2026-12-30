@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
+#[cfg(not(windows))]
 use crate::library::home;
 use crate::render::Role;
 use crate::session::Session;
@@ -26,7 +27,7 @@ fn program() -> Result<PathBuf> {
     return Ok(bundle()?.join("Contents/MacOS/groningen-map-editor"));
     #[cfg(windows)]
     return Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
-        .join("Programs/Groningen Map Editor/groningen-map-editor.exe"));
+        .join(r"Programs\Groningen Map Editor\groningen-map-editor.exe"));
     #[cfg(not(any(target_os = "macos", windows)))]
     Ok(home().context("HOME is not set")?.join(".local/bin/groningen-map-editor"))
 }
@@ -61,6 +62,7 @@ fn put_aside(program: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(not(windows))]
 fn write(path: &Path, content: &[u8]) -> Result<()> {
     path.parent()
         .map_or(Ok(()), fs::create_dir_all)
@@ -103,7 +105,7 @@ fn add_to_menu(program: &Path) -> Result<()> {
     const SCRIPT: &str = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:GME_LINK); \
         $s.TargetPath = $env:GME_PROGRAM; $s.WorkingDirectory = $env:USERPROFILE; $s.Save()";
     let menu = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA is not set")?);
-    let link = menu.join("Microsoft/Windows/Start Menu/Programs/Groningen Map Editor.lnk");
+    let link = menu.join(r"Microsoft\Windows\Start Menu\Programs\Groningen Map Editor.lnk");
     let mut shell = std::process::Command::new("powershell");
     shell.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
     system::without_terminal(&mut shell);

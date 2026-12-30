@@ -19,7 +19,7 @@ use shared::grid::{Place, Tile};
 
 use crate::files::{LevelFile, LevelFiles};
 use crate::labels::{self, Label};
-use crate::level::{files_in, stem};
+use crate::level::{files_in, relative, stem};
 use crate::model::{Draft, Material, Object, Part, Shape, Vertex, World};
 use crate::store::Scratch;
 
@@ -436,12 +436,11 @@ impl Pictures {
                 let (entry, path) = entry.map(|e| (e.file_type(), e.path()))?;
                 if entry?.is_dir() {
                     find(root, &path, all)?;
-                } else if let Some(name) =
-                    path.strip_prefix(root)?.to_str().filter(|n| is_picture(n))
-                {
-                    all.entry(stem(name).to_owned())
-                        .or_default()
-                        .push(name.to_owned());
+                } else if path.to_str().is_some() {
+                    let name = relative(root, &path);
+                    if is_picture(&name) {
+                        all.entry(stem(&name).to_owned()).or_default().push(name);
+                    }
                 }
             }
             Ok(())
