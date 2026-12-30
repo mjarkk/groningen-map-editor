@@ -175,12 +175,6 @@ async fn the_number_changes_with_the_tiles_and_with_nothing_else() {
         .await
         .good::<Restored>();
     differs!("a restored version");
-    let area = json!({"x": [16980, 16990], "y": [10640, 10645]});
-    bench
-        .call(OWNER, Method::PUT, "/area", area)
-        .await
-        .good::<Value>();
-    differs!("the area");
 
     bench.wait(HOUR - 1);
     same!("nothing");

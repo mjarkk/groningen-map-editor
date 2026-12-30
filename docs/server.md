@@ -30,7 +30,8 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 - The editor gets a new version by itself of tiles that it has, also while it runs: when `changed` of `/presence` is another number it asks for `/tiles`. Not of tiles that
   this person has claimed or changed.
 - All versions are kept. Restoring makes a new version that points to old content.
-- A tile without a version has version 0 and no manifest: ground to be made. Which tiles may be claimed is the `area` that admins set.
+- A tile without a version has version 0 and no manifest: ground to be made. Which tiles may be claimed is fixed in `shared/src/province.rs`: all that the province of
+  Groningen touches, and those that have a version.
 
 ## API
 
@@ -40,7 +41,7 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 | Request | Answer |
 |---|---|
 | `GET /me` | `{"name", "role", "protocol": 1}` |
-| `GET /tiles` | `{"area": {"x": [a, b], "y": [c, d]}, "now", "tiles": [Tile]}`; every tile that has a version or a claim |
+| `GET /tiles` | `{"area": {"x": [a, b], "y": [c, d]}, "rows": [[y, a, b]], "now", "tiles": [Tile]}`; every tile that has a version or a claim. `rows` are the tiles that may be claimed, from column a to b; `area` is the rectangle around them |
 | `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?}]}`, newest first |
 | `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`, or `too_many`. Claiming again what is yours renews it |
 | `POST /claims/release` `{"tiles": [ids]}` | `{"released": [ids]}`; own claims; an admin may end anybody's |
@@ -50,7 +51,6 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 | `POST /presence` `{"agents": [{"name", "at": [x, y, z], "eye"?, "fov"?, "above"?, "doing", "idle"}]}` | `{"changed", "now", "until": {"<name>": time}, "people": [{"name", "agents"}]}`: tells where your agents are and gives everybody's. Any role |
 | `GET /presence` | the same, without telling anything |
 | `POST /restore` `{"tile", "version"}` | `{"tile": Tile}`; admin; refused while another has the claim |
-| `PUT /area` `{"x": [a, b], "y": [c, d]}` | the same back; admin |
 | `GET /people` | `{"people": [{"name", "role", "since", "last_seen"?}]}`; admin |
 | `POST /people` `{"name", "role"}` | `{"name", "role", "token"}`; admin |
 | `POST /people/<name>/token` | `{"name", "role", "token"}`; the old one stops at once |
@@ -63,7 +63,7 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 **Presence**: an editor tells where its agents look and what they do, every 3 seconds while they work and every 20 seconds otherwise. That takes the place of what it
 told before, and is forgotten 45 seconds after the last word (`PRESENT`), or at once with an empty list. It is kept in memory only, never on disk. Only the place of the viewpoint
 and the direction go over the network, never a picture: every editor draws what the agents of others see from its own copy of the map. `changed` is a number that
-differs after every change of a claim, a version or the area, so that nobody has to ask for all tiles to stay up to date. A claim that only lasts longer is no such change:
+differs after every change of a claim or a version, so that nobody has to ask for all tiles to stay up to date. A claim that only lasts longer is no such change:
 `until` has the time at which the claims of everybody end. At most 64 agents of a person, names up to 40
 characters and `doing` up to 200, without control characters; numbers must be finite. More is refused with 400.
 

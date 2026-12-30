@@ -44,7 +44,6 @@ pub fn router(app: App) -> Router {
                 .layer(DefaultBodyLimit::max(LARGEST_PRESENCE)),
         )
         .route("/restore", post(tiles::restore))
-        .route("/area", put(tiles::set_area))
         .route("/people", get(people::list).post(people::add))
         .route("/people/{name}/token", post(people::renew_token))
         .route("/people/{name}", put(people::set_role))

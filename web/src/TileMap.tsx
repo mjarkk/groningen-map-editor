@@ -12,7 +12,7 @@ import {
   useState,
 } from 'react'
 import { Agents } from './Agents'
-import type { Area, PersonAt, TileId, TileState } from './api'
+import type { Area, PersonAt, Row, TileId, TileState } from './api'
 import { colourOf } from './colours'
 import {
   type Kind,
@@ -33,6 +33,7 @@ import {
 
 interface Props {
   area: Area
+  rows: Row[]
   tiles: TileState[]
   byId: ReadonlyMap<TileId, TileState>
   now: number
@@ -42,7 +43,7 @@ interface Props {
   moved: View | null
   onMove: Dispatch<SetStateAction<View | null>>
   chosen: TileId | null
-  onChoose?: (id: TileId) => void
+  onChoose: (id: TileId) => void
 }
 
 const STEPS: Record<string, [number, number]> = {
@@ -57,7 +58,7 @@ export function TileMap(props: Props) {
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<Size>({ width: 0, height: 0 })
   const view = moved ?? fit(area, size)
-  const rows = useMemo(() => rowsOf(area, tiles), [area, tiles])
+  const rows = useMemo(() => rowsOf(props.rows, tiles), [props.rows, tiles])
 
   const change = useCallback(
     (next: (view: View) => View) => onMove((view) => next(view ?? fit(area, size))),
@@ -149,7 +150,7 @@ export function TileMap(props: Props) {
     (id: TileId) => {
       if (travelled.current >= 6) return
       setFocused(id)
-      onChoose?.(id)
+      onChoose(id)
     },
     [onChoose],
   )
@@ -245,6 +246,7 @@ export function TileMap(props: Props) {
                       left={tile?.claim ? timeLeft(tile.claim.until - now) : ''}
                       chosen={id === chosen}
                       reachable={id === reachable}
+                      bare={detail === 'none'}
                       onChoose={choose}
                     />
                   )
@@ -288,11 +290,14 @@ interface SquareProps {
   left: string
   chosen: boolean
   reachable: boolean
+  /** Too small for anything in it. */
+  bare: boolean
   onChoose: (id: TileId) => void
 }
 
 const Square = memo(function Square(props: SquareProps) {
-  const { id, column, row, kind, words, version, by, left, chosen, reachable, onChoose } = props
+  const { id, column, row, kind, words, version, by, left, chosen, reachable, bare, onChoose } =
+    props
   return (
     // The grid around it listens to the keys.
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events
@@ -311,15 +316,19 @@ const Square = memo(function Square(props: SquareProps) {
       }}
       onClick={() => onChoose(id)}
     >
-      <Sign kind={kind} />
-      <span className="words">
-        {kind === 'yours' && <b>Yours</b>}
-        {kind === 'taken' && <b>{by}</b>}
-        {kind === 'free' && <b>Free</b>}
-        {kind === 'empty' && <b>Empty</b>}
-        {left && <span>{left}</span>}
-        {version > 0 && <span>version {version}</span>}
-      </span>
+      {!bare && (
+        <>
+          <Sign kind={kind} />
+          <span className="words">
+            {kind === 'yours' && <b>Yours</b>}
+            {kind === 'taken' && <b>{by}</b>}
+            {kind === 'free' && <b>Free</b>}
+            {kind === 'empty' && <b>Empty</b>}
+            {left && <span>{left}</span>}
+            {version > 0 && <span>version {version}</span>}
+          </span>
+        </>
+      )}
     </div>
   )
 })

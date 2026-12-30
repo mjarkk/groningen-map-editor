@@ -755,7 +755,7 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         let there = all.tiles.values().filter(|t| t.version > 0).count();
         out.push(format!("{there} tiles have a version, {} of them are here", all.tiles.values().filter(|t| t.here.is_some()).count()));
         if let Some(area) = &all.area {
-            out.push(format!("tiles from {}-{} to {}-{} can be claimed", area.x[0], area.y[0], area.x[1], area.y[1]));
+            out.push(format!("every tile of the province of Groningen can be claimed; they lie between {}-{} and {}-{}", area.x[0], area.y[0], area.x[1], area.y[1]));
         }
     } else {
         out.extend(list.iter().map(|p| describe_tile(*p, all.tiles.get(p).unwrap_or(&empty), s, &all)));

@@ -1,4 +1,4 @@
-import type { Area, TileId, TileState } from './api'
+import type { Area, Row, TileId, TileState } from './api'
 
 export const BASE: TileId = 'base'
 const ZOOM = 15
@@ -14,8 +14,6 @@ export function kindOf(tile: TileState | undefined, me: string): Kind {
 function count(n: number, one: string): string {
   return `${n} ${one}${n === 1 ? '' : 's'}`
 }
-
-export const tilesText = (n: number): string => count(n, 'tile')
 
 export function timeLeft(seconds: number): string {
   if (seconds < 60) return 'less than a minute'
@@ -45,21 +43,12 @@ export function squareOf(id: TileId): Square | null {
   return parts ? { x: Number(parts[1]), y: Number(parts[2]) } : null
 }
 
-export function within(area: Area, id: TileId): boolean {
-  const square = squareOf(id)
-  if (!square) return id === BASE
-  const { x, y } = square
-  return area.x[0] <= x && x <= area.x[1] && area.y[0] <= y && y <= area.y[1]
-}
-
-export const sizeOf = ({ x, y }: Area): number => (x[1] - x[0] + 1) * (y[1] - y[0] + 1)
-
-/** All squares of the area, and those outside it that have a version or a claim. By row. */
-export function rowsOf(area: Area, tiles: TileState[]): Map<number, number[]> {
+/** All squares that may be claimed, and others that have a version or a claim. By row. */
+export function rowsOf(area: Row[], tiles: TileState[]): Map<number, number[]> {
   const rows = new Map<number, Set<number>>()
   const add = ({ x, y }: Square) => rows.set(y, (rows.get(y) ?? new Set()).add(x))
-  for (let y = area.y[0]; y <= area.y[1]; y++) {
-    for (let x = area.x[0]; x <= area.x[1]; x++) add({ x, y })
+  for (const [y, first, last] of area) {
+    for (let x = first; x <= last; x++) add({ x, y })
   }
   for (const { id } of tiles) {
     const square = squareOf(id)
@@ -90,7 +79,7 @@ export interface Size {
   height: number
 }
 
-const SMALLEST = 12
+const SMALLEST = 3
 const LARGEST = 512
 
 const limited = (scale: number) => Math.min(LARGEST, Math.max(SMALLEST, scale))
@@ -165,7 +154,7 @@ export interface Picture {
 export function pictures(view: View, { width, height }: Size, sharpness: number): Picture[] {
   if (!width || !height) return []
   const level = ZOOM + Math.round(Math.log2((view.scale * Math.min(sharpness, 2)) / 256))
-  const z = Math.min(17, Math.max(10, level))
+  const z = Math.min(17, Math.max(8, level))
   const squares = 2 ** (ZOOM - z)
   const range = (middle: number, length: number) => {
     const first = Math.floor((middle - length / 2 / view.scale) / squares)

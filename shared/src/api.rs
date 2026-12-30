@@ -131,7 +131,7 @@ pub struct TileState {
     pub claim: Option<Claim>,
 }
 
-/// Which tiles may be claimed: first and last column and row.
+/// First and last column and row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Area {
@@ -139,19 +139,13 @@ pub struct Area {
     pub y: [u32; 2],
 }
 
-impl Area {
-    pub fn holds(&self, place: Place) -> bool {
-        let within = |v: u32, [a, b]: [u32; 2]| a <= v && v <= b;
-        match place {
-            Place::Base => true,
-            Place::At(t) => within(t.x, self.x) && within(t.y, self.y),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tiles {
+    /// The rectangle around `rows`. Editors up to 0.1.1 know only this.
     pub area: Area,
+    /// Which tiles may be claimed: row, first column, last column.
+    #[serde(default)]
+    pub rows: Vec<[u32; 3]>,
     /// The clock of the server.
     pub now: u64,
     pub tiles: Vec<TileState>,

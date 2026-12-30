@@ -8,7 +8,6 @@ import {
   pictures,
   rowsOf,
   show,
-  sizeOf,
   spotOf,
   timeLeft,
   wedge,
@@ -65,14 +64,13 @@ test('claims end when presence says so', () => {
   expect(tiles[0]?.claim?.until).toBe(90_000)
 })
 
-test('the grid holds the area and tiles outside it that have something', () => {
-  const rows = rowsOf(area, [tile('5-21', 1), tile('10-19', 1), tile('base', 1)])
+test('the grid holds what may be claimed and other tiles that have something', () => {
+  const rows = rowsOf([[20, 10, 12], [21, 10, 10], [21, 12, 12]], [tile('5-21', 1), tile('10-19', 1), tile('base', 1)])
   expect([...rows]).toEqual([
     [19, [10]],
     [20, [10, 11, 12]],
-    [21, [5, 10, 11, 12]],
+    [21, [5, 10, 12]],
   ])
-  expect(sizeOf(area)).toBe(6)
 })
 
 about('the view', () => {
@@ -122,7 +120,7 @@ about('the view', () => {
   })
 
   test('is filled with pictures without gaps', () => {
-    for (const scale of [12, 37.7, 100, 256, 512]) {
+    for (const scale of [3, 7.4, 12, 37.7, 100, 256, 512]) {
       const list = pictures({ x: 16984.3, y: 10641.8, scale }, size, 1)
       const [first, last] = [list[0], list.at(-1)]
       if (!first || !last) throw new Error('no pictures')

@@ -5,14 +5,14 @@ import { colourOf } from './colours'
 import { moment } from './dates'
 import { Confirm, type Question } from './Dialog'
 import { History } from './History'
-import { BASE, type View, kindOf, squareOf, timeLeft, within } from './logic'
+import { BASE, type View, kindOf, squareOf, timeLeft } from './logic'
 import { squareAt } from './place'
 import { Sign, TileMap } from './TileMap'
 import { useAction } from './useAction'
 
 const RELEASES = 'https://github.com/mjarkk/groningen-map-editor/releases'
 
-export interface PageProps {
+interface Props {
   call: Call
   me: Me
   tiles: Tiles
@@ -22,12 +22,12 @@ export interface PageProps {
 }
 
 /** Who works where. Claiming, publishing and letting go is done by agents in the editor, not here. */
-export function MapPage({ call, me, tiles, byId, people, refresh }: PageProps) {
+export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
   const [moved, setMoved] = useState<View | null>(null)
   const [chosen, setChosen] = useState<TileId | null>(null)
   const [question, setQuestion] = useState<Question | null>(null)
   const { busy, done, problem, act } = useAction()
-  const { area, now } = tiles
+  const { area, rows, now } = tiles
   const admin = me.role === 'admin'
 
   const claims = useMemo(() => {
@@ -80,7 +80,7 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: PageProps) {
   return (
     <main className="split">
       <TileMap
-        {...{ area, now, byId, people, moved, chosen }}
+        {...{ area, rows, now, byId, people, moved, chosen }}
         tiles={tiles.tiles}
         me={me.name}
         onMove={setMoved}
@@ -119,10 +119,7 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: PageProps) {
                   {claim.by === me.name ? 'your' : 'their'} agents work.
                 </div>
               ) : (
-                <div>
-                  {tile?.version ? 'Free' : 'Empty: nothing was published here yet'}
-                  {!within(area, chosen) && '. It lies outside the area in which tiles may be claimed'}.
-                </div>
+                <div>{tile?.version ? 'Free' : 'Empty: nothing was published here yet'}.</div>
               )}
             </div>
             {claim?.note && <p className="note">{claim.note}</p>}

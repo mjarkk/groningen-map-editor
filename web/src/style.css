@@ -365,6 +365,11 @@ aside section + section {
   border-style: dashed;
 }
 
+/* Thousands of them, and small: dashes would hide the map. */
+[data-detail='none'] .square.empty {
+  border: 1px solid color-mix(in srgb, var(--tint) 35%, transparent);
+}
+
 .square.free {
   --tint: var(--free);
   background: color-mix(in srgb, var(--tint) 22%, transparent);
@@ -428,9 +433,7 @@ aside section + section {
   stroke-width: 1.8;
 }
 
-[data-detail='sign'] .words,
-[data-detail='none'] .words,
-[data-detail='none'] .sign {
+[data-detail='sign'] .words {
   display: none;
 }
 

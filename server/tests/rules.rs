@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Method, Request};
 use common::*;
@@ -332,7 +334,6 @@ async fn roles() {
         .refused(403, "not_allowed");
     assert_eq!(bench.post(&ada, "/uploads", &wish).await.status, 200);
 
-    let area = json!({"x": [1, 2], "y": [1, 2]});
     let restore = json!({"tile": A, "version": 1});
     for (method, path, body) in [
         (Method::GET, "/people", json!(null)),
@@ -344,7 +345,6 @@ async fn roles() {
         (Method::POST, "/people/kim/token", json!(null)),
         (Method::PUT, "/people/kim", json!({"role": "admin"})),
         (Method::DELETE, "/people/ada", json!(null)),
-        (Method::PUT, "/area", area),
         (Method::POST, "/restore", restore),
     ] {
         let refused = bench.call(&kim, method, path, body).await;
@@ -541,39 +541,61 @@ async fn restoring_makes_a_new_version() {
 }
 
 #[tokio::test]
-async fn the_area_limits_new_claims() {
+async fn the_whole_province_can_be_claimed_and_no_more() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
-    bench
-        .claim(&kim, &["1-1"])
-        .await
-        .refused(403, "not_allowed");
-    bench.claim(&kim, &[A]).await.good::<Claims>();
-
-    let area = json!({"x": [16985, 16990], "y": [10641, 10641]});
-    let same: Value = bench.call(OWNER, Method::PUT, "/area", &area).await.good();
-    assert_eq!(same, area);
-    assert_eq!(
-        serde_json::to_value(bench.tiles().await.area).unwrap(),
-        area
-    );
-    // Who was at work already goes on.
-    bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench
-        .post(&kim, "/claims/release", json!({"tiles": [A]}))
-        .await
-        .good::<Released>();
-    bench.claim(&kim, &[B, A]).await.refused(403, "not_allowed");
-    bench.claim(OWNER, &[A]).await.refused(403, "not_allowed");
+    // Rottumerplaat, Ter Apel and Bad Nieuweschans.
+    let far = ["16973-10592", "17026-10692", "17040-10646"];
+    bench.claim(&kim, &far).await.good::<Claims>();
+    // Assen, and nowhere near.
+    for outside in ["16981-10674", "1-1"] {
+        for who in [kim.as_str(), OWNER] {
+            bench
+                .claim(who, &[outside])
+                .await
+                .refused(403, "not_allowed");
+        }
+        bench
+            .claim(&kim, &[A, outside])
+            .await
+            .refused(403, "not_allowed");
+    }
     bench.claim(OWNER, &["base"]).await.good::<Claims>();
 
-    for (x, y) in [([5, 4], [1, 1]), ([0, 32768], [1, 1]), ([0, 999], [0, 999])] {
-        let area = json!({"x": x, "y": y});
-        bench
-            .call(OWNER, Method::PUT, "/area", area)
-            .await
-            .refused(400, "bad_request");
-    }
+    let tiles = bench.tiles().await;
+    assert_eq!(tiles.area, shared::province::AROUND);
+    assert_eq!(tiles.rows, shared::province::ROWS);
+}
+
+/// The area could be set before, so there may be versions of tiles outside the province.
+#[tokio::test]
+async fn a_tile_that_was_made_can_be_claimed_wherever_it_is() {
+    let folder = Arc::new(tempfile::tempdir().unwrap());
+    let bench = Bench::reopen(&[], folder.clone()).unwrap();
+    bench.claim(OWNER, &[A]).await.good::<Claims>();
+    bench.store(OWNER, &[b"x"]).await;
+    bench
+        .publish(OWNER, &[(A, 0, b"x")])
+        .await
+        .good::<Published>();
+    let assen = "16981-10674";
+    bench
+        .claim(OWNER, &[assen])
+        .await
+        .refused(403, "not_allowed");
+    let file = std::fs::read_dir(folder.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"SQLite format 3")))
+        .unwrap();
+    rusqlite::Connection::open(file)
+        .unwrap()
+        .execute(
+            "INSERT INTO versions SELECT ?, version, manifest, by, at, note, NULL FROM versions WHERE tile = ?",
+            [assen, A],
+        )
+        .unwrap();
+    bench.claim(OWNER, &[assen]).await.good::<Claims>();
 }
 
 #[tokio::test]
@@ -738,18 +760,11 @@ async fn it_goes_on_after_a_restart() {
 }
 
 #[tokio::test]
-async fn a_new_map_has_room_for_all_tiles_of_the_first_division() {
+async fn all_tiles_of_the_first_division_can_be_claimed() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
-    let outermost = ["16975-10635", "16987-10646"];
-    let claims: Claims = bench.claim(&kim, &outermost).await.good();
-    assert_eq!(claims.claims.len(), 2);
-    let area = bench.tiles().await.area;
-    assert_eq!((area.x, area.y), ([16973, 16989], [10633, 10648]));
-    for outside in ["16972-10640", "16990-10640", "16980-10632", "16980-10649"] {
-        bench
-            .claim(&kim, &[outside])
-            .await
-            .refused(403, "not_allowed");
-    }
+    // The south-west corner lies in Drenthe.
+    let corners = ["16975-10635", "16987-10635", "16975-10646", "16987-10646"];
+    let claims: Claims = bench.claim(&kim, &corners).await.good();
+    assert_eq!(claims.claims.len(), 4);
 }

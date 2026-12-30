@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
-use shared::api::{Area, Role, Sha};
+use shared::api::{Role, Sha};
 use shared::grid::Place;
 
 const SCHEMA: &str = "
@@ -59,15 +59,8 @@ CREATE TRIGGER claim_made AFTER INSERT ON claims BEGIN UPDATE changed SET number
 CREATE TRIGGER claim_renewed AFTER UPDATE OF tile, by, since, note ON claims BEGIN UPDATE changed SET number = number + 1; END;
 CREATE TRIGGER claim_ended AFTER DELETE ON claims BEGIN UPDATE changed SET number = number + 1; END;
 CREATE TRIGGER version_made AFTER INSERT ON versions BEGIN UPDATE changed SET number = number + 1; END;
-CREATE TRIGGER area_set AFTER UPDATE ON settings WHEN NEW.name = 'area' BEGIN UPDATE changed SET number = number + 1; END;
 PRAGMA user_version = 1;
 ";
-
-/// The map as it was first divided (x 16975 to 16987, y 10635 to 10646) and two tiles around it.
-const FIRST_AREA: Area = Area {
-    x: [16973, 16989],
-    y: [10633, 10648],
-};
 
 pub fn open(path: &Path) -> Result<Connection, String> {
     let mut db = Connection::open(path).map_err(|e| e.to_string())?;
@@ -111,7 +104,6 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<()> {
     let format: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if format == 0 {
         tx.execute_batch(SCHEMA)?;
-        set_area(&tx, &FIRST_AREA)?;
     }
     tx.commit()
 }
@@ -141,16 +133,6 @@ pub fn set(tx: &Transaction, name: &str, value: &str) -> rusqlite::Result<()> {
     let text =
         "INSERT INTO settings VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value";
     tx.execute(text, params![name, value]).map(drop)
-}
-
-pub fn area(tx: &Transaction) -> rusqlite::Result<Area> {
-    let text = setting(tx, "area")?.unwrap_or_default();
-    Ok(serde_json::from_str(&text).unwrap_or(FIRST_AREA))
-}
-
-pub fn set_area(tx: &Transaction, area: &Area) -> rusqlite::Result<()> {
-    let text = serde_json::to_string(area).expect("numbers can be written");
-    set(tx, "area", &text)
 }
 
 /// A value of `shared` in a column with text.

@@ -4,7 +4,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 
 ## Where things are
 
-- `shared/`: `grid.rs` the tiles, `api.rs` the messages. Both sides use these; change docs/server.md along.
+- `shared/`: `grid.rs` the tiles, `province.rs` which of them may be claimed, `api.rs` the messages. Both sides use these; change docs/server.md along.
 - `server/`: Rust. `web/`: its page, Vite + React + TSX.
 - `editor/src/`: began as a copy of Agentic BeamNG Maps (`~/Documents/agentic-beamng-maps`), which stays a program of its own. New here:
   - `divide.rs` divides a whole map for the first time: which tile gets what, and cutting on the borders

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { type Call, type Me, type Presence, Refused, type Tiles, caller, sentence } from './api'
-import { AreaPage } from './AreaPage'
 import { Login } from './Login'
 import { withEnds } from './logic'
 import { MapPage } from './MapPage'
@@ -31,7 +30,7 @@ export function App() {
   return <Inside token={token} onLeave={leave} />
 }
 
-const PAGES = { map: 'Map', people: 'People', area: 'Area' }
+const PAGES = { map: 'Map', people: 'People' }
 type Page = keyof typeof PAGES
 
 function Inside({ token, onLeave }: { token: string; onLeave: (reason: string) => void }) {
@@ -131,7 +130,6 @@ function Inside({ token, onLeave }: { token: string; onLeave: (reason: string) =
 
   // Who is no admin any more does not stay on their pages.
   const shown = me.role === 'admin' ? page : 'map'
-  const common = { call, me, tiles, byId, people: presence.people, refresh }
   return (
     <>
       <header>
@@ -162,9 +160,8 @@ function Inside({ token, onLeave }: { token: string; onLeave: (reason: string) =
           {problem} What you see may be old.
         </p>
       )}
-      {shown === 'map' && <MapPage {...common} />}
+      {shown === 'map' && <MapPage {...{ call, me, tiles, byId, refresh }} people={presence.people} />}
       {shown === 'people' && <PeoplePage call={call} me={me} />}
-      {shown === 'area' && <AreaPage {...common} />}
     </>
   )
 }

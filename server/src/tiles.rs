@@ -1,4 +1,4 @@
-//! Claims, versions and the area.
+//! Claims and versions.
 
 use std::collections::BTreeSet;
 
@@ -7,23 +7,22 @@ use axum::extract::{Path, State};
 use futures_util::{StreamExt, stream};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use shared::api::{
-    Area, Blob, CLAIM_LASTS, Claim, ClaimTiles, Claims, Code, MOST_CLAIMS, NewVersion, Publish,
+    Blob, CLAIM_LASTS, Claim, ClaimTiles, Claims, Code, MOST_CLAIMS, NewVersion, Publish,
     Published, ReleaseTiles, Released, Restore, Restored, Role, Sha, TileState, Tiles, Version,
     Versions,
 };
-use shared::grid::{Place, ZOOM};
+use shared::grid::Place;
+use shared::province;
 
 use crate::api::{Answer, Content, Fault};
 use crate::app::{App, Token};
 use crate::blobs;
-use crate::db::{self, Text};
+use crate::db::Text;
 use crate::people::Caller;
 use crate::storage::AT_ONCE;
 
 pub const MOST_TILES: usize = 100;
 pub const LONGEST_NOTE: usize = 500;
-/// The page draws them all.
-const LARGEST_AREA: u32 = 4096;
 
 const STATE: &str = "
 SELECT t.tile, v.version, v.manifest, b.size, v.by, v.at, v.note, c.by, c.since, c.until, c.note
@@ -129,8 +128,12 @@ pub async fn list(State(app): State<App>, token: Token) -> Answer<Tiles> {
         let mut tiles: Vec<TileState> =
             rows.query_map([now], state_of)?.collect::<Result<_, _>>()?;
         tiles.sort_by_key(|t| t.id);
-        let area = db::area(tx)?;
-        Ok(Json(Tiles { area, now, tiles }))
+        Ok(Json(Tiles {
+            area: province::AROUND,
+            rows: province::ROWS.to_vec(),
+            now,
+            tiles,
+        }))
     })
     .await
 }
@@ -180,20 +183,20 @@ pub async fn claim(
         only_admins_for_base(caller, &tiles)?;
         share.ends.settle(tx, now)?;
 
-        let area = db::area(tx)?;
         let (mut taken, mut outside, mut new) = (Vec::new(), Vec::new(), Vec::new());
         for tile in &tiles {
-            match state(tx, *tile, now)?.claim {
+            let known = state(tx, *tile, now)?;
+            match known.claim {
                 Some(claim) if claim.by != caller.name => taken.push(claim),
-                // Who is at work may go on when the area shrinks.
                 Some(_) => {}
-                None if !area.holds(*tile) => outside.push(*tile),
+                // What was made already can always be improved.
+                None if known.version == 0 && !province::holds(*tile) => outside.push(*tile),
                 None => new.push(*tile),
             }
         }
         if !outside.is_empty() {
             return Err(Fault::not_allowed(format!(
-                "{} lies outside the area in which tiles may be claimed.",
+                "{} lies outside the province of Groningen.",
                 names(&outside)
             )));
         }
@@ -481,29 +484,4 @@ pub async fn restore(
         })
         .await?;
     Ok(Json(restored))
-}
-
-pub async fn set_area(
-    State(app): State<App>,
-    token: Token,
-    Content(area): Content<Area>,
-) -> Answer<Area> {
-    app.change_as(token, Role::Admin, move |tx, caller, _| {
-        let fits = |[a, b]: [u32; 2]| a <= b && b < 1 << ZOOM;
-        if !fits(area.x) || !fits(area.y) {
-            return Err(Fault::bad_request(
-                "The area needs a first and a last column and row, the first not after the last.",
-            ));
-        }
-        let count = |[a, b]: [u32; 2]| b - a + 1;
-        if count(area.x) * count(area.y) > LARGEST_AREA {
-            return Err(Fault::bad_request(format!(
-                "The area has at most {LARGEST_AREA} tiles."
-            )));
-        }
-        db::set_area(tx, &area)?;
-        println!("{} set the area to {area:?}", caller.name);
-        Ok(Json(area))
-    })
-    .await
 }

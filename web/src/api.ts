@@ -33,13 +33,20 @@ export interface TileState {
   claim: Claim | null
 }
 
+/** First and last column and row. */
 export interface Area {
   x: [number, number]
   y: [number, number]
 }
 
+/** Row, first column, last column. */
+export type Row = [number, number, number]
+
 export interface Tiles {
+  /** The rectangle around `rows`. */
   area: Area
+  /** Which tiles may be claimed. */
+  rows: Row[]
   now: number
   tiles: TileState[]
 }

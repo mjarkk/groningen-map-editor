@@ -7,7 +7,7 @@ import { useAction } from './useAction'
 const ROLES: Record<Role, string> = {
   viewer: 'Viewer: looks and downloads',
   member: 'Member: also claims and publishes',
-  admin: 'Admin: also manages people, claims and the area',
+  admin: 'Admin: also manages people and claims',
 }
 const NAMES = Object.keys(ROLES) as Role[]
 
