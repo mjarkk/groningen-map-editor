@@ -1,55 +1,6 @@
-[package]
-name = "agentic-beamng-maps"
-version = "0.1.0"
-edition = "2024"
-description = "A live workspace in which agents build BeamNG maps together"
-readme = "README.md"
-license = "WTFPL"
-publish = false
-
-[dependencies]
-anyhow = "1"
-base64 = "0.22"
-bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
-earcutr = "0.4"
-font8x8 = "0.3"
-futures = "0.3"
-glam = { version = "0.30", features = ["bytemuck"] }
-gpui = "0.3.0"
-gpui-component = "1.1.0"
-gpui-kit-assets = "1.1.0"
-gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-jpeg-encoder = "0.6"
-webp = { version = "0.3", default-features = false }
-libc = "0.2"
-lz4_flex = "0.11"
-memmap2 = "0.9"
-mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
-parking_lot = "0.12"
-pollster = "0.4"
-postcard = { version = "1", features = ["use-std"] }
-rayon = "1"
-rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
-schemars = "1"
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.11"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
-wgpu = "31.0.1"
-meshopt = "0.7.0"
-bcdec_rs = "0.2.1"
-openh264 = "0.9.10"
-openh264-sys2 = "0.9.10"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-ash = "0.38"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# Without `runtime_shaders` the build needs Xcode's separate Metal Toolchain.
-gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
-objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
+[workspace]
+resolver = "3"
+members = ["editor", "shared"]
 
 [profile.dev]
 opt-level = 1
