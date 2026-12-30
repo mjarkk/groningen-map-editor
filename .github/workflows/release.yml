@@ -49,7 +49,8 @@ jobs:
             version=0.1.0
             if [ -n "$latest" ]; then version=${latest%.*}.$((${latest##*.} + 1)); fi
           fi
-          if ! grep -qxE '(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}' <<<"$version"; then
+          number='(0|[1-9][0-9]{0,5})'
+          if ! [[ $version =~ ^$number\.$number\.$number$ ]]; then
             echo "::error::a version looks like 0.2.0"
             exit 1
           fi
