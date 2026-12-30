@@ -11,6 +11,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `tile.rs` a version of a tile as stored: writing, checking what others wrote, and putting tiles in the open map
   - `remote.rs` the client of the server
   - `claims.rs` who may change what: `World::change` for people and agents, `World::commit` only for what the program itself does
+  - `update.rs` looks for a newer release on GitHub and installs it
   - `checkout.rs` the working copy: which version of each tile is here; claim, fetch, publish, release
   - `online.rs` signing in, and what goes to and comes from the server while the program runs: who is here, where agents look, which claims last
   - `library.rs` where the program keeps the map, the files of the tiles and the token
@@ -37,9 +38,22 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 - The editor must work on Linux, macOS and Windows. Only Linux can be tested here, so keep what differs between them small and in one place.
 - The server runs in Docker on another machine, as https://groningen-map.unknownclouds.com, and is built there. Never start it here except for a test.
 
+## Releases
+
+The user makes them: Actions → Release → Run workflow (`.github/workflows/release.yml`). Never publish one, or make a tag, unless they ask. Empty version: the next patch version.
+Without "publish" it only builds, tests and packs, as `0.2.0-test.<run>`: use that to try a change on Windows and macOS (`gh workflow run release.yml --ref <branch> -f publish=false`).
+
+- `GME_VERSION` at build time makes a build a release. Without it the program never updates itself.
+- `.github/package.sh` names the packages and `update.rs` looks for those names, and for the program at a fixed place in them: change both together. Editors that are out there
+  look for the names of today.
+- The updater takes only a newer whole version, checks size and SHA-256 with what GitHub's API says, takes nothing but the program out of the package, and lets that install itself
+  with `--install`. So `--install` and `--version` must keep working without a window. The running program stays as it is until the person clicks.
+- Whoever can publish a release here can run a program on the computers of all users. Keep the actions pinned to a commit, and `contents: write` in the last job only.
+- `GME_RELEASES` names a stand-in for GitHub, on this computer only; `editor/tests/update.rs` uses it for a whole update.
+
 ## Testing
 
-`cargo test --workspace --lib`. After a change in `divide.rs` or `tile.rs` also run `store` on a backup of the real map (50 s); it compares the result with what
+`cargo test --workspace`. After a change in `divide.rs` or `tile.rs` also run `store` on a backup of the real map (50 s); it compares the result with what
 went in.
 
 To try the editor with a server: start one that keeps its files in a folder (server/README.md), and give each person an `XDG_DATA_HOME` and `XDG_CONFIG_HOME` of their own,
