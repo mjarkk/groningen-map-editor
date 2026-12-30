@@ -2283,7 +2283,7 @@ struct Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
-        info.server_info = Implementation::new("groningen-map-editor", env!("CARGO_PKG_VERSION"));
+        info.server_info = Implementation::new("groningen-map-editor", crate::update::version());
         info.instructions = Some(INSTRUCTIONS.into());
         info
     }

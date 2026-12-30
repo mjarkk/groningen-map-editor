@@ -106,6 +106,7 @@ fn add_to_menu(program: &Path) -> Result<()> {
     let link = menu.join("Microsoft/Windows/Start Menu/Programs/Groningen Map Editor.lnk");
     let mut shell = std::process::Command::new("powershell");
     shell.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
+    system::without_terminal(&mut shell);
     let done = shell.env("GME_LINK", &link).env("GME_PROGRAM", program).status()?;
     if !done.success() {
         bail!("cannot write {}", link.display());

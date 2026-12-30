@@ -16,7 +16,7 @@ use editor::{
     sandbox,
     session::Session,
     store::{PackWriter, Project},
-    stream, system, tile, ui,
+    stream, system, tile, ui, update,
 };
 
 const USAGE: &str = "\
@@ -24,6 +24,8 @@ Usage: groningen-map-editor [command]
 
 Without a command it opens its window, which starts the MCP server for agents.
   --install                                add the app to the application menu, or update it
+  --version                                which release this is
+  update                                   install the latest release when it is newer. The window does that by itself
   export <project> <level folder> [--all-at-once]
                                            write the BeamNG level; a map too large to load at once loads by
                                            distance, unless --all-at-once (for tools that work on the level first)
@@ -40,7 +42,7 @@ Without a command it opens its window, which starts the MCP server for agents.
                                            the program that started it is gone
 
 <project> is a project folder, of this program or of Agentic BeamNG Maps. For tests: AGENTIC_VIDEO_MB limits the video memory, AGENTIC_PORT sets the port of
-the window and GME_SERVER the address of the server.";
+the window, GME_SERVER the address of the server and GME_RELEASES a stand-in for GitHub on this computer.";
 
 fn main() -> ExitCode {
     editor::memory::limit_pools();
@@ -66,6 +68,7 @@ fn guarded(work: impl FnOnce() -> Result<()>) -> Result<()> {
 /// Runs until the window is closed. A second copy ends here, before GPUI or the renderer touch the graphics card.
 fn window(session: &Arc<Session>) -> Result<()> {
     let _only = session.library.only_window()?;
+    update::keep_up(session.library.update());
     if !session.ended() {
         ui::run(session.clone());
     }
@@ -159,6 +162,14 @@ fn run(args: &[&str]) -> Result<()> {
         }
         [sandbox::WORKER] => sandbox::worker()?,
         ["--install"] => println!("Installed {}", desktop::install()?.display()),
+        ["--version"] => println!("{}", update::VERSION.unwrap_or("built from source")),
+        ["update"] => {
+            let folder = library::Library::standard().update();
+            match update::look(&update::Source::standard()?, &folder, &|_| ())? {
+                Some(v) => println!("{v} is installed, and is what starts the next time"),
+                None => println!("{}", update::describe(&update::State::Newest)),
+            }
+        }
         ["export", project, out, rest @ ..] if matches!(rest, [] | ["--all-at-once"]) => {
             let (project, world) = Project::open(Path::new(project))?;
             let budget = rest.is_empty().then(stream::Budget::default);

@@ -28,6 +28,7 @@ use crate::mcp::{self, Served};
 use crate::overlay;
 use crate::render::{Camera, Mode, Picture, View, game_runs};
 use crate::session::{Agent, Eyes, Session};
+use crate::update::{self, State};
 use shared::grid::Tile;
 
 mod config;
@@ -261,6 +262,7 @@ struct Editor {
     news: News,
     copied: bool,
     outdated: bool,
+    update: State,
     _tick: Task<()>,
     _enter: Subscription,
 }
@@ -468,8 +470,12 @@ impl Editor {
                         quit(&this.session, cx);
                         return true;
                     }
-                    if !this.outdated && desktop::replaced() {
-                        this.outdated = true;
+                    let update = update::state();
+                    // The installed program can also be replaced by `--install`.
+                    let ready = matches!(update, State::Ready(_));
+                    let outdated = this.outdated || ready || desktop::replaced();
+                    if this.update != update || this.outdated != outdated {
+                        (this.update, this.outdated) = (update, outdated);
                         cx.notify();
                     }
                     this.see_others(cx);
@@ -550,6 +556,7 @@ impl Editor {
             news: Default::default(),
             copied: false,
             outdated: false,
+            update: State::default(),
             _tick: tick,
             _enter: named,
         };
@@ -1590,11 +1597,15 @@ impl Editor {
             Self::watch,
         );
         let restart = self.outdated.then(|| {
+            let label = match &self.update {
+                State::Ready(v) => format!("Update available: {v}"),
+                _ => "Update available".into(),
+            };
             Button::new("restart")
                 .small()
                 .primary()
-                .label("Restart to update")
-                .tooltip("A newer version is installed. Saves first; agents can go on right after")
+                .label(label)
+                .tooltip("It is installed. A click saves and restarts; agents can go on right after")
                 .on_click(cx.listener(|this, _, _, cx| {
                     let session = this.session.clone();
                     this.work(cx, move |_| session.restart())

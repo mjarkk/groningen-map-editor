@@ -65,6 +65,11 @@ impl Library {
         self.root.join("server.json")
     }
 
+    /// For a new version of the program, while it is being fetched.
+    pub fn update(&self) -> PathBuf {
+        self.root.join("update")
+    }
+
     /// The map, made when there is none yet: empty, and filled with what comes from the server.
     pub fn prepare(&self, me: &str) -> Result<PathBuf> {
         let dir = self.map();

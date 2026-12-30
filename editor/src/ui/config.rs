@@ -16,6 +16,7 @@ use super::{Editor, Watching, dot, segmented};
 use crate::model::now;
 use crate::online::{Shown, color_of};
 use crate::render::Camera;
+use crate::update;
 
 const AUTOSAVE_CHOICES: [u32; 6] = [0, 1, 2, 5, 10, 30];
 
@@ -389,6 +390,15 @@ impl Editor {
                                 this.work(cx, move |s| s.export(&to, None, false).map(|_| ()))
                             });
                         })),
+                ),
+            )
+            .child(
+                look.row(false).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().child("Updates"))
+                        .child(look.note(update::describe(&self.update))),
                 ),
             );
         v_flex()

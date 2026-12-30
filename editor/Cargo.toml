@@ -45,6 +45,7 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
 wgpu = "31.0.1"
 zstd = { version = "0.13", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 meshopt = "0.7.0"
 bcdec_rs = "0.2.1"

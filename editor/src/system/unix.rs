@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, IntoRawFd as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -11,6 +11,10 @@ use std::sync::atomic::{AtomicI32, Ordering};
 /// A new file that only this person can read.
 pub fn create_private(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+pub fn allow_to_run(program: &Path) -> io::Result<()> {
+    std::fs::set_permissions(program, PermissionsExt::from_mode(0o755))
 }
 
 pub fn is_running(pid: u32) -> bool {

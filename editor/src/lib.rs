@@ -32,3 +32,4 @@ pub mod stream;
 pub mod system;
 pub mod tile;
 pub mod ui;
+pub mod update;

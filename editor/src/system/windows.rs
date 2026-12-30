@@ -2,6 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle as _;
+use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::{Mutex, OnceLock};
@@ -28,6 +29,16 @@ pub const AFTER: &str = "GME_AFTER";
 /// A new file in a folder of this person, which others cannot read by the rights of that folder.
 pub fn create_private(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// An update in the background must not flash a terminal on the screen.
+pub fn without_terminal(command: &mut Command) {
+    without_terminal(command);
+}
+
+/// Every file whose name says so may be run.
+pub fn allow_to_run(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 pub fn is_running(pid: u32) -> bool {
@@ -168,9 +179,7 @@ impl Drop for Leash {
 
 /// Keeps a process that will be started from showing a console window. Its limits come with the [`Leash`].
 pub fn confined(command: &mut Command, _: u64, _: u64) -> &mut Command {
-    use std::os::windows::process::CommandExt as _;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW)
+    without_terminal(command)
 }
 
 type End = Box<dyn Fn() -> bool + Send>;

@@ -24,6 +24,12 @@ const TRIES: usize = 4;
 /// An answer of the server itself.
 const LARGEST_ANSWER: u64 = 64 << 20;
 
+/// A server on this computer: what goes there does not go over the network.
+pub fn is_near(url: &str) -> bool {
+    let host = url.strip_prefix("http://").and_then(|rest| rest.split(['/', ':']).next());
+    host.is_some_and(|h| h == "localhost" || h == "127.0.0.1")
+}
+
 /// Which server, and who we are there.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Access {
@@ -35,10 +41,7 @@ impl Access {
     /// A token goes over the network, so only encrypted, or to this computer.
     pub fn new(url: &str, token: &str) -> Result<Self> {
         let url = url.trim().trim_end_matches('/');
-        let host = |rest: &str| rest.split(['/', ':']).next().map(str::to_owned);
-        let near = url.strip_prefix("http://").and_then(host);
-        let near = near.is_some_and(|h| h == "localhost" || h == "127.0.0.1");
-        if !near && !url.starts_with("https://") {
+        if !is_near(url) && !url.starts_with("https://") {
             bail!("the address of the server starts with https://");
         }
         let token = token.trim();

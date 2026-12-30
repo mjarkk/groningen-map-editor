@@ -6,8 +6,8 @@
 mod os;
 
 pub use os::{
-    Leash, alone, confined, create_private, end_now, is_running, look_for_terminal, notify, on_end, replace_by,
+    Leash, allow_to_run, alone, confined, create_private, end_now, is_running, look_for_terminal, notify, on_end, replace_by,
 };
 
 #[cfg(windows)]
-pub use os::{programs, wait_for_the_one_before};
+pub use os::{programs, wait_for_the_one_before, without_terminal};
