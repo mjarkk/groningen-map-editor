@@ -108,6 +108,8 @@ pub struct Session {
     pub(crate) online: Online,
     status: Mutex<String>,
     pub busy: AtomicBool,
+    /// Held during short work of the program itself, for which long work waits; see `beside`.
+    beside: Mutex<()>,
     /// The project folder must stay the same meanwhile.
     merging: AtomicBool,
     last_save: Mutex<Instant>,
@@ -194,6 +196,7 @@ impl Session {
             online: Online::default(),
             status: Mutex::new(String::new()),
             busy: AtomicBool::new(false),
+            beside: Mutex::new(()),
             merging: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             last_save: Mutex::new(Instant::now()),
@@ -223,6 +226,7 @@ impl Session {
                 }
             })?;
         Online::keep_up(&session)?;
+        crate::follow::start(&session)?;
         Ok(session)
     }
 
@@ -494,6 +498,12 @@ impl Session {
     }
 
     pub fn save(&self) -> Result<f32> {
+        let took = self.save_unsaid()?;
+        self.say(format!("Saved in {took:.1} s"));
+        Ok(took)
+    }
+
+    pub(crate) fn save_unsaid(&self) -> Result<f32> {
         let world = self.world()?;
         let mut slot = self.project.lock();
         let project = slot.as_mut().context("no project is open")?;
@@ -503,9 +513,7 @@ impl Session {
         let saved = project.save(snapshot)?;
         world.write().read_from_pack(&saved);
         *self.last_save.lock() = Instant::now();
-        let took = start.elapsed().as_secs_f32();
-        self.say(format!("Saved in {took:.1} s"));
-        Ok(took)
+        Ok(start.elapsed().as_secs_f32())
     }
 
     fn not_merging(&self) -> Result<()> {
@@ -520,6 +528,21 @@ impl Session {
         let project = slot.as_mut().context("no project is open")?;
         project.settings.autosave_minutes = minutes;
         project.write_settings()
+    }
+
+    /// Whether new versions of tiles come by themselves.
+    pub fn set_new_versions(&self, by_itself: bool) -> Result<()> {
+        let mut slot = self.project.lock();
+        let project = slot.as_mut().context("no project is open")?;
+        project.settings.new_versions = by_itself;
+        project.write_settings()?;
+        drop(slot);
+        self.online.wake();
+        Ok(())
+    }
+
+    pub(crate) fn wants_new_versions(&self) -> bool {
+        self.project.lock().as_ref().is_some_and(|p| p.settings.new_versions)
     }
 
     /// `all_at_once`: every object in the level file, for tools that work on the level before the game gets it.
@@ -681,14 +704,25 @@ impl Session {
         if self.closing() {
             bail!("the program is closing");
         }
-        let running =
-            Raised::raise(&self.busy).context("an import, export or merge is still running")?;
+        let running = {
+            let _beside = self.beside.lock();
+            Raised::raise(&self.busy).context("an import, export or merge is still running")?
+        };
         let done = work();
         drop(running);
         if let Err(e) = &done {
             self.say(format!("Failed: {e:#}"));
         }
         done
+    }
+
+    /// For short work that nobody asked for. None when long work runs; what comes meanwhile waits until this is over.
+    pub(crate) fn beside<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+        let _beside = self.beside.lock();
+        if self.closing() || self.busy.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        work().map(Some)
     }
 
     /// Notes that an agent is at work; `focus` is where.
@@ -827,6 +861,9 @@ mod tests {
         let s = Session::start_in(Role::Server, library).unwrap();
         s.open(&dir).unwrap();
         assert!(hold(&dir).is_err(), "taken while it is open");
+        assert!(s.wants_new_versions());
+        s.set_new_versions(false).unwrap();
+        assert!(!s.wants_new_versions() && !Project::open(&dir).unwrap().0.settings.new_versions);
         let servers = crate::mcp::serve(s.clone(), 0).unwrap();
         let admin = servers.address.clone();
         let admin = admin.trim_start_matches("http://").trim_end_matches("/mcp");
@@ -909,6 +946,28 @@ mod tests {
         });
         assert!(s.end(Duration::from_secs(5)).unwrap());
         assert!(answer.is_finished());
+    }
+
+    #[test]
+    fn long_work_waits_for_short_work_and_not_the_other_way() {
+        let s = Session::start(Role::Server).unwrap();
+        s.exclusive(|| {
+            assert!(s.beside(|| Ok(())).unwrap().is_none());
+            Ok(())
+        })
+        .unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            s.beside(|| {
+                scope.spawn(|| s.exclusive(|| Ok(tell.send(())?)).unwrap());
+                assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
+                assert!(!s.busy.load(Ordering::SeqCst));
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+            told.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
     }
 
     #[test]

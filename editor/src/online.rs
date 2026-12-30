@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -75,14 +76,20 @@ struct Heard {
 
 #[derive(Default)]
 pub struct Online {
-    checkout: Mutex<Option<Checkout>>,
+    pub(crate) checkout: Mutex<Option<Checkout>>,
     /// Apart, so that it can be asked during a long transfer.
     server: Mutex<Option<Arc<Server>>>,
     overview: Mutex<Arc<Overview>>,
     download: Mutex<Option<Download>>,
+    /// One that nobody asked for. It can go on beside the other.
+    pub(crate) coming: Mutex<Option<Download>>,
     heard: Mutex<Option<Heard>>,
     /// Goes up with every change of the overview.
     news: AtomicU64,
+    /// To the thread of `follow.rs`.
+    wake: OnceLock<SyncSender<()>>,
+    /// The map was opened with `Session::enter`. A copy that is opened for a test stays as it is.
+    entered: AtomicBool,
 }
 
 /// Hues of people, the same as on the web page (`web/src/colours.ts`).
@@ -200,7 +207,27 @@ impl Online {
         *self.heard.lock() = None;
         *self.checkout.lock() = None;
         *self.overview.lock() = Arc::default();
+        self.tell();
+    }
+
+    fn tell(&self) {
         self.news.fetch_add(1, Ordering::SeqCst);
+        self.wake();
+    }
+
+    pub(crate) fn wakes(&self, thread: SyncSender<()>) {
+        self.wake.set(thread).ok();
+    }
+
+    /// Lets new versions be looked for. When the thread is at work it looks once more after that.
+    pub(crate) fn wake(&self) {
+        if let Some(thread) = self.wake.get() {
+            thread.try_send(()).ok();
+        }
+    }
+
+    pub(crate) fn by_itself(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
     }
 
     /// Goes up when something changed that the window shows.
@@ -214,7 +241,8 @@ impl Online {
 
     /// The tiles that are coming in now.
     pub fn download(&self) -> Option<Download> {
-        self.download.lock().clone()
+        let asked = self.download.lock().clone();
+        asked.or_else(|| self.coming.lock().clone())
     }
 
     /// Agents of other people.
@@ -243,7 +271,7 @@ impl Online {
         later.unwrap_or(claim.until)
     }
 
-    fn show(&self, c: &Checkout, world: &World, url: Option<String>, problem: Option<String>) {
+    pub(crate) fn show(&self, c: &Checkout, world: &World, url: Option<String>, problem: Option<String>) {
         let open = world.open.clone().unwrap_or_default();
         let mut tiles: BTreeMap<Place, Shown> = BTreeMap::new();
         for (place, held) in c.held().iter().filter(|(_, h)| h.manifest.is_some()) {
@@ -270,7 +298,7 @@ impl Online {
         };
         if **shown != new {
             *shown = Arc::new(new);
-            self.news.fetch_add(1, Ordering::SeqCst);
+            self.tell();
         }
     }
 
@@ -278,7 +306,7 @@ impl Online {
         let mut shown = self.overview.lock();
         if shown.problem != problem {
             Arc::make_mut(&mut shown).problem = problem;
-            self.news.fetch_add(1, Ordering::SeqCst);
+            self.tell();
         }
     }
 
@@ -367,6 +395,7 @@ impl Session {
             }
             Access::read(&file)?.context("give your token first")?;
             self.say("Opening the map");
+            self.online.entered.store(true, Ordering::SeqCst);
             self.open(&self.library.map())?;
             let whose = self.online.overview().me.clone();
             if new.is_none_or(|n| n == whose) || self.world()?.read().touched.is_empty() {

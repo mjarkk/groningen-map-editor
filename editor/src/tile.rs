@@ -528,44 +528,45 @@ fn item(o: &Object) -> Result<Item> {
     })
 }
 
-/// The part of the loose files that lies in a tile. `base` has what lies nowhere.
-fn loose_in(files: &LevelFiles, place: Place) -> Result<BTreeMap<String, Value>> {
-    let mut parts = BTreeMap::new();
+/// The loose files by the tile in which their parts lie. `base` has what lies nowhere.
+fn loose_parts(files: &LevelFiles) -> Result<BTreeMap<Place, BTreeMap<String, Value>>> {
+    let mut parts: BTreeMap<Place, BTreeMap<String, Value>> = BTreeMap::new();
+    let divided = |list: &mut Value, of: &dyn Fn(&Value) -> Option<Place>| {
+        let mut own: BTreeMap<Place, Vec<Value>> = BTreeMap::new();
+        for v in list.as_array_mut().map(std::mem::take).unwrap_or_default() {
+            own.entry(of(&v).unwrap_or(Place::Base)).or_default().push(v);
+        }
+        own
+    };
     for (name, file) in files {
         let mut all: Value = serde_json::from_slice(&file.bytes()?)
             .with_context(|| format!("{name} is not JSON"))?;
-        let at = |x: &Value, y: &Value| Some(Place::At(Tile::at([x.as_f64()?, y.as_f64()?])));
-        let here = |list: &mut Value, of: &dyn Fn(&Value) -> Option<Place>| {
-            let list = list.as_array_mut().map(std::mem::take).unwrap_or_default();
-            let own = list
-                .into_iter()
-                .filter(|v| of(v).unwrap_or(Place::Base) == place);
-            Value::Array(own.collect())
+        let mut put = |place: Place, v: Value| {
+            parts.entry(place).or_default().insert(name.to_string(), v);
         };
-        let part = match &**name {
+        match &**name {
             labels::FILE => {
                 let middle = |v: &Value| {
                     let m = serde_json::from_value::<Label>(v.clone()).ok()?.middle();
                     Some(Place::At(Tile::at([m.x.into(), m.y.into()])))
                 };
-                Some(here(&mut all, &middle))
-                    .filter(|l| l.as_array().is_some_and(|l| !l.is_empty()))
-            }
-            PARKING if all[SPOTS].is_array() => {
-                let own = here(&mut all[SPOTS], &|v| at(&v["pos"][0], &v["pos"][1]));
-                let any = own.as_array().is_some_and(|l| !l.is_empty());
-                match place {
-                    Place::Base => {
-                        all[SPOTS] = own;
-                        Some(all)
-                    }
-                    Place::At(_) => any.then(|| json!({SPOTS: own})),
+                for (place, own) in divided(&mut all, &middle) {
+                    put(place, own.into());
                 }
             }
-            _ => (place == Place::Base).then_some(all),
-        };
-        if let Some(part) = part {
-            parts.insert(name.to_string(), part);
+            PARKING if all[SPOTS].is_array() => {
+                let at = |v: &Value| {
+                    let at = [v["pos"][0].as_f64()?, v["pos"][1].as_f64()?];
+                    Some(Place::At(Tile::at(at)))
+                };
+                let mut own = divided(&mut all[SPOTS], &at);
+                all[SPOTS] = own.remove(&Place::Base).unwrap_or_default().into();
+                put(Place::Base, all);
+                for (place, own) in own {
+                    put(place, json!({SPOTS: own}));
+                }
+            }
+            _ => put(Place::Base, all),
         }
     }
     Ok(parts)
@@ -581,12 +582,9 @@ pub fn places_changed(
         let Some(f) = f else {
             return Ok(BTreeMap::new());
         };
-        let files = LevelFiles::from([(name.clone(), f)]);
-        let mut parts = BTreeMap::new();
-        for place in loose_places(&files)? {
-            parts.extend(loose_in(&files, place)?.into_values().map(|v| (place, v)));
-        }
-        Ok(parts)
+        let parts = loose_parts(&LevelFiles::from([(name.clone(), f)]))?;
+        let only = |(place, files): (Place, BTreeMap<String, Value>)| Some((place, files.into_values().next()?));
+        Ok(parts.into_iter().filter_map(only).collect())
     };
     let (a, b) = (
         parts(before.cloned())?,
@@ -596,33 +594,11 @@ pub fn places_changed(
     Ok(all.into_iter().filter(|p| a.get(p) != b.get(p)).collect())
 }
 
-/// Every tile that has a label or a parking place, and `base`.
-fn loose_places(files: &LevelFiles) -> Result<BTreeSet<Place>> {
-    let mut all = BTreeSet::from([Place::Base]);
-    let json = |name: &str| -> Result<Value> {
-        let file = files.get(name).map(|f| f.bytes()).transpose()?;
-        Ok(file
-            .map(|b| serde_json::from_slice(&b))
-            .transpose()?
-            .unwrap_or_default())
-    };
-    let labels = json(labels::FILE)?;
-    let labels = labels.as_array().into_iter().flatten();
-    let middles = labels
-        .filter_map(|l| serde_json::from_value::<Label>(l.clone()).ok())
-        .map(|l| l.middle());
-    all.extend(middles.map(|m| Place::At(Tile::at([m.x.into(), m.y.into()]))));
-    let parking = json(PARKING)?;
-    let spots = parking[SPOTS].as_array().into_iter().flatten();
-    let spots = spots.filter_map(|s| Some([s["pos"][0].as_f64()?, s["pos"][1].as_f64()?]));
-    all.extend(spots.map(|p| Place::At(Tile::at(p))));
-    Ok(all)
-}
-
 /// Every tile that the map has something in.
 pub fn places(w: &World) -> Result<BTreeSet<Place>> {
     let mut all: BTreeSet<Place> = w.objects.values().map(|o| place_of(o)).collect();
-    all.extend(loose_places(&w.files)?);
+    all.insert(Place::Base);
+    all.extend(loose_parts(&w.files)?.into_keys());
     Ok(all)
 }
 
@@ -720,7 +696,7 @@ pub fn write(
             .map(|(k, m)| Ok((k.clone(), serde_json::from_str(&m.json)?)))
             .collect::<Result<_>>()?,
         files: files.collect::<Result<_>>()?,
-        loose: loose_in(&w.files, place)?,
+        loose: loose_parts(&w.files)?.remove(&place).unwrap_or_default(),
     };
     let bytes = zstd::encode_all(&serde_json::to_vec(&manifest)?[..], LEVEL)?;
     Ok((blobs.put(&bytes)?, manifest))
@@ -939,7 +915,7 @@ impl Loading {
 
     /// The change that puts these tiles in the place of what the map has of them. Things of other tiles keep their names and numbers;
     /// what clashes with them gets another here.
-    pub fn draft(mut self, w: &World) -> Result<(Draft, Knowns)> {
+    pub fn draft(&self, w: &World) -> Result<(Draft, Knowns)> {
         let coming: BTreeSet<Place> = self.parts.iter().map(|p| p.tile).collect();
         let stays = |o: &Object| !coming.contains(&place_of(o));
         let mut shapes: HashMap<Arc<str>, u64> = HashMap::new();
@@ -982,7 +958,7 @@ impl Loading {
                 .max()
                 .unwrap_or(0),
         );
-        for (m, mut models) in self.parts.iter().zip(std::mem::take(&mut self.models)) {
+        for (m, models) in self.parts.iter().zip(&self.models) {
             let place = m.tile;
             let prints = models.iter().map(|(k, s)| (k.clone(), s.hash)).collect();
             knowns.insert(place, Known::of(m, &prints));
@@ -1009,7 +985,8 @@ impl Loading {
             let mut names: Vec<Arc<str>> = models.keys().cloned().collect();
             names.sort_unstable();
             for name in names {
-                let mut shape = models.remove(&name).context("just listed")?;
+                let shape = &models[&name];
+                let mut shape = shape.moved(shape.geometry.again());
                 if shape.materials().iter().any(|m| other.contains_key(*m)) {
                     shape = shape.renamed(name.clone(), &other);
                 }
@@ -1081,14 +1058,11 @@ impl Loading {
         w: &World,
         coming: &BTreeSet<Place>,
     ) -> Result<Vec<(Arc<str>, Option<LevelFile>)>> {
-        let mut places: BTreeSet<Place> = coming.clone();
-        places.extend(self::places(w)?);
+        let mut parts = loose_parts(&w.files)?;
+        parts.retain(|p, _| !coming.contains(p));
+        parts.extend(self.parts.iter().map(|m| (m.tile, m.loose.clone())));
         let mut whole: BTreeMap<String, Value> = BTreeMap::new();
-        for place in places {
-            let part = match self.parts.iter().find(|m| m.tile == place) {
-                Some(m) => m.loose.clone(),
-                None => loose_in(&w.files, place)?,
-            };
+        for part in parts.into_values() {
             for (name, v) in part {
                 match whole.get_mut(&name) {
                     None => {

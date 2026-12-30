@@ -17,7 +17,7 @@ use crate::claims::SERVER;
 use crate::model::{World, now};
 use crate::online::names;
 use crate::remote::{Access, Server};
-use crate::tile::{self, Blobs, Known, Loading, Pictures};
+use crate::tile::{self, Blobs, Known, Loading, Manifest, Pictures};
 
 const LIST: &str = "tiles.json";
 const KNOWN: &str = "tiles";
@@ -80,6 +80,46 @@ impl Hands<'_> {
                 all.div_ceil(1 << 20)
             ))
         }
+    }
+}
+
+/// Versions of tiles of which every file is on this computer.
+pub struct Arrived {
+    /// With the content of each; those without content are left out.
+    tiles: Vec<(TileState, Manifest)>,
+}
+
+impl Arrived {
+    /// Gets what is not here yet. This needs nothing of the map, so that everybody can go on meanwhile.
+    pub fn get(server: &Server, blobs: &Blobs, mut states: Vec<TileState>, tell: &(dyn Fn(Download) + Sync)) -> Result<Self> {
+        states.retain(|t| t.manifest.is_some());
+        if states.is_empty() {
+            return Ok(Self { tiles: vec![] });
+        }
+        let names: Vec<Place> = states.iter().map(|t| t.id).collect();
+        let tell = |stage| tell(Download { tiles: names.clone(), stage });
+        tell(Stage::Asking);
+        let lists: Vec<Blob> = states.iter().filter_map(|t| t.manifest.clone()).collect();
+        server.fetch(&lists, blobs, &|_, _| ())?;
+        let read = |t: TileState| {
+            let list = t.manifest.clone()?;
+            Some(tile::read(blobs, &list.sha256, t.id).map(|m| (t, m)))
+        };
+        let tiles = states.into_iter().filter_map(read).collect::<Result<Vec<_>>>()?;
+        let mut files: Vec<Blob> = tiles.iter().flat_map(|(_, m)| m.blobs()).collect();
+        files.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
+        files.dedup();
+        let since = Instant::now();
+        server.fetch(&files, blobs, &|done, all| tell(Stage::Getting { done, all, since }))?;
+        Ok(Self { tiles })
+    }
+
+    pub fn retain(&mut self, wanted: impl Fn(&TileState) -> bool) {
+        self.tiles.retain(|(t, _)| wanted(t));
+    }
+
+    pub fn states(&self) -> impl Iterator<Item = &TileState> {
+        self.tiles.iter().map(|(t, _)| t)
     }
 }
 
@@ -159,6 +199,11 @@ impl Checkout {
 
     fn state_of(&self, place: Place) -> Option<&TileState> {
         self.seen.as_ref()?.tiles.iter().find(|t| t.id == place)
+    }
+
+    /// What the server said last of these.
+    pub fn states(&self, places: &BTreeSet<Place>) -> Vec<TileState> {
+        places.iter().filter_map(|p| self.state_of(*p).cloned()).collect()
     }
 
     /// Asks the server how things are.
@@ -251,41 +296,38 @@ impl Checkout {
     }
 
     fn load(&mut self, places: &BTreeSet<Place>, hands: &Hands) -> Result<()> {
-        let states: Vec<TileState> = places
-            .iter()
-            .filter_map(|p| self.state_of(*p).cloned())
-            .collect();
-        let lists: Vec<Blob> = states.iter().filter_map(|t| t.manifest.clone()).collect();
-        if lists.is_empty() {
+        let states = self.states(places);
+        let arrived = Arrived::get(&self.server, &self.blobs, states, hands.downloads)?;
+        self.put(arrived, hands)
+    }
+
+    /// Puts what arrived in the map, in the place of what was there of these tiles.
+    pub fn put(&mut self, arrived: Arrived, hands: &Hands) -> Result<()> {
+        if arrived.tiles.is_empty() {
             return self.settle(hands.world);
         }
-        let tiles: Vec<Place> = states.iter().map(|t| t.id).collect();
-        let tell = |stage| (hands.downloads)(Download { tiles: tiles.clone(), stage });
-        tell(Stage::Asking);
-        self.server.fetch(&lists, &self.blobs, &|_, _| ())?;
-        let with = states
-            .iter()
-            .filter_map(|t| Some((t.id, t.manifest.as_ref()?)));
-        let parts = with
-            .map(|(p, m)| tile::read(&self.blobs, &m.sha256, p))
-            .collect::<Result<Vec<_>>>()?;
-        let mut files: Vec<Blob> = parts.iter().flat_map(|m| m.blobs()).collect();
-        files.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
-        files.dedup();
-        let since = Instant::now();
-        self.server
-            .fetch(&files, &self.blobs, &|done, all| tell(Stage::Getting { done, all, since }))?;
-        tell(Stage::Adding);
+        let (states, parts): (Vec<TileState>, Vec<Manifest>) = arrived.tiles.into_iter().unzip();
+        let tiles = states.iter().map(|t| t.id).collect();
+        (hands.downloads)(Download { tiles, stage: Stage::Adding });
         let mut loading = Loading::new(parts, &self.dir, &self.blobs)?;
         let level = hands.world.read().level.clone();
         loading.pictures(&self.dir.join("level"), &level, &self.blobs)?;
-        let knowns = {
+        let mut tries = 0;
+        let knowns = loop {
+            // The long work on a copy, so that nobody waits for it; unless they keep changing things meanwhile.
+            let frozen = hands.world.read().frozen();
+            let before = loading.draft(&frozen)?;
             let mut world = hands.world.write();
             // Somebody may have worked on while the files came in.
-            if let Some(p) = places.intersection(&world.touched).next() {
-                bail!("tile {p} was changed here meanwhile");
+            if let Some(t) = states.iter().find(|t| world.touched.contains(&t.id)) {
+                bail!("tile {} was changed here meanwhile", t.id);
             }
-            let (draft, knowns) = loading.draft(&world)?;
+            let same = world.rev == frozen.rev;
+            if !same && tries < 3 {
+                tries += 1;
+                continue;
+            }
+            let (draft, knowns) = if same { before } else { loading.draft(&world)? };
             let last = draft.objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
             world.next_id = world.next_id.max(last);
             let names: Vec<String> = states
@@ -297,7 +339,7 @@ impl Checkout {
                 n => format!("{n} tiles"),
             };
             world.commit(SERVER, &why, draft);
-            knowns
+            break knowns;
         };
         // First the map and then the list: when this ends in between, the same tiles are fetched again and nothing changes.
         (hands.save)()?;

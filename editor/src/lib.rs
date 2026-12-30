@@ -10,6 +10,7 @@ pub mod divide;
 pub mod edit;
 pub mod far;
 pub mod files;
+pub mod follow;
 pub mod geom;
 pub mod join;
 pub mod labels;

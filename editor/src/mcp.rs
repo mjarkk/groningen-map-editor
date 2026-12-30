@@ -53,8 +53,9 @@ Coordinates are metres: x east, y north, z up. Always pass the same short `agent
 it is how the others and the person at the window see who does what.
 The map is divided into tiles of about 734 x 732 m. You can look everywhere, but change only what lies in tiles that your person has claimed; \
 an edit elsewhere is refused and says which tile it is in. `tiles` shows them, claims, and publishes. Claim only what your task needs, because \
-nobody else can work there meanwhile: at most 10 at once, and they end after an hour in which you do nothing. What you do reaches the others only when it is published. Publish when the work in a tile is good and \
-whole: that makes it the version everybody gets, and ends the claim. Ask your person first when they did not say that you may publish, and \
+nobody else can work there meanwhile: at most 10 at once, and they end after an hour in which you do nothing. What you do reaches the others \
+only when it is published, and what they publish comes into this map by itself, except in tiles that your person has claimed or changed. \
+Publish when the work in a tile is good and whole: that makes it the version everybody gets, and ends the claim. Ask your person first when they did not say that you may publish, and \
 never let go of a tile with `discard` unless they asked for it.
 Within a tile everyone here may change everything. Tools add notes when somebody else is busy at the same spot: take their work into account. \
 Pass `rev` to have an edit refused if the object changed since you saw it. `history` shows and undoes changes.
@@ -428,7 +429,8 @@ struct TilesArgs {
     /// claim: get the only right to change these tiles, all or none, and their current version with that of the tiles around. A person has
     /// at most 10 at once. A claim ends an hour after your person's agents last used these tools: during long work without them, claim
     /// again now and then. When it ran out, what was changed is still here: claim again and go on.
-    /// fetch: get the current version of tiles that others published since; without `tiles` of the whole map, which is large the first time.
+    /// fetch: get the current version of tiles; without `tiles` of the whole map, which is large the first time. Tiles that are here get new
+    /// versions by themselves, unless the person turned that off, so this is for the others.
     /// publish: make what is here the new version for everybody. Ends the claim, unless `keep`.
     /// release: end the claim without a new version.
     #[serde(rename = "do")]
@@ -851,6 +853,9 @@ fn project(s: &Arc<Session>, a: ProjectArgs) -> Answer {
                 }
             ));
             out.push(format!("autosave every {} minutes", c.autosave_minutes));
+            if !c.new_versions && w.open.is_some() {
+                out.push("new versions of tiles do not come by themselves: the person turned that off".to_owned());
+            }
             let divided = w.open.is_some();
             drop(w);
             out.push(s.limits()?.describe());

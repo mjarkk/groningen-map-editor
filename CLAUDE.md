@@ -14,6 +14,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `update.rs` looks for a newer release on GitHub and installs it
   - `checkout.rs` the working copy: which version of each tile is here; claim, fetch, publish, release
   - `online.rs` signing in, and what goes to and comes from the server while the program runs: who is here, where agents look, which claims last
+  - `follow.rs` gets new versions of tiles that are here, in a thread of its own and by the setting `new_versions`; never of tiles that were claimed or changed here
   - `library.rs` where the program keeps the map, the files of the tiles and the token
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
 - From before: `model.rs` world, objects, shapes, changes and undo; `store.rs` project folder on disk; `session.rs` the open project and agents; `mcp.rs` the tools;

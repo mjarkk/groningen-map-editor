@@ -27,6 +27,8 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 - When a claim ran out, the work stays in the copy of the map of that person. They can claim the tile again and go on, unless somebody else published it meanwhile.
 - A publication names the version it was made from (`base`). When that is not the current one, it is refused: nobody overwrites what they have not seen.
 - Several tiles in one publication change together or not at all.
+- The editor gets a new version by itself of tiles that it has, also while it runs: when `changed` of `/presence` is another number it asks for `/tiles`. Not of tiles that
+  this person has claimed or changed.
 - All versions are kept. Restoring makes a new version that points to old content.
 - A tile without a version has version 0 and no manifest: ground to be made. Which tiles may be claimed is the `area` that admins set.
 

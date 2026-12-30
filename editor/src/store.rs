@@ -46,6 +46,13 @@ pub struct Settings {
     /// The folder on another computer that backups of this project go to.
     #[serde(default)]
     pub external_backup: Option<String>,
+    /// Tiles that are here get the new versions of others by themselves.
+    #[serde(default = "yes")]
+    pub new_versions: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn undo_gb() -> u32 {
@@ -483,6 +490,7 @@ impl Project {
             saved_at: now(),
             undo_gb: UNDO_GB,
             external_backup: None,
+            new_versions: true,
         };
         let (id, len) = (pack.id, pack.finish()?);
         let mut project = Self {
@@ -949,6 +957,16 @@ mod tests {
             None,
             None,
         )
+    }
+
+    #[test]
+    fn a_map_of_before_the_setting_gets_new_versions() {
+        let read = |more: &str| {
+            let old = format!(r#"{{"format": 1, "name": "a", "level": "l", "autosave_minutes": 5, "saved_at": 0{more}}}"#);
+            serde_json::from_str::<Settings>(&old).unwrap().new_versions
+        };
+        assert!(read(""));
+        assert!(!read(r#", "new_versions": false"#));
     }
 
     #[test]

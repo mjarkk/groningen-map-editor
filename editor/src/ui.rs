@@ -510,7 +510,8 @@ impl Editor {
                     if changed
                         || slowed
                         || this.busy()
-                        || this.downloading != this.session.online.download().is_some()
+                        || this.downloading
+                        || this.session.online.download().is_some()
                         || this.says() != this.notice.text
                         || this.stale()
                     {

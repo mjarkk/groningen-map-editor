@@ -268,6 +268,12 @@ impl Editor {
         let there = all.tiles.values().filter(|t| t.version > 0).count();
         let current = |t: &&Shown| t.version > 0 && t.here == Some(t.version);
         let current = all.tiles.values().filter(current).count();
+        let by_itself = self.session.settings().is_none_or(|s| s.new_versions);
+        let coming = if by_itself { crate::follow::newer(&all).len() } else { 0 };
+        let (to_get, about) = match by_itself {
+            true => (there - current - coming, "New versions of these come by themselves. Claiming a tile also gets it, with the tiles around it"),
+            false => (there - current, "Claiming a tile also gets it, with the tiles around it"),
+        };
         let get = look
             .row(true)
             .child(
@@ -275,13 +281,11 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().child(format!("{current} of {there} tiles are here in their latest version")))
-                    .child(look.note("Claiming a tile also gets it, with the tiles around it")),
+                    .child(look.note(about)),
             )
             .map(|d| match online.download() {
                 Some(download) => d.child(self.download_line(&download)),
-                None if current < there => {
-                    d.child(self.fetch_button("fetch-all", format!("Fetch {}", there - current)).small().outline())
-                }
+                None if to_get > 0 => d.child(self.fetch_button("fetch-all", format!("Fetch {to_get}")).small().outline()),
                 None => d,
             });
         let show = |id: &'static str, i: usize, place: Place, cx: &mut Context<Self>| {
@@ -369,6 +373,10 @@ impl Editor {
         let autosave = segmented("autosave", &choices, minutes, cx, |this, minutes, cx| {
             this.work(cx, move |s| s.set_autosave(minutes))
         });
+        let by_itself = settings.as_ref().is_none_or(|s| s.new_versions);
+        let new_versions = segmented("new-versions", &[(false, "Off".into()), (true, "On".into())], by_itself, cx, |this, on, cx| {
+            this.work(cx, move |s| s.set_new_versions(on))
+        });
         let line = |first: bool, title: &'static str, about: &str| {
             look.row(first).child(
                 v_flex()
@@ -381,6 +389,10 @@ impl Editor {
         let card = look
             .card()
             .child(line(true, "Autosave", &format!("On this computer only; publishing is what the others get. {SAVE_KEYS} saves at once")).child(autosave))
+            .child(
+                line(false, "Get new versions automatically", "Of tiles that are here, as soon as others publish them. Never where you claimed or changed something")
+                    .child(new_versions),
+            )
             .child(
                 line(false, "Export", "Write the BeamNG level to a folder").child(
                     Button::new("export")
