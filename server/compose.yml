@@ -18,8 +18,8 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs: /tmp
+    # Not no-new-privileges too: with that, Docker from snap cannot start any program (AppArmor).
     cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     logging:
       options:
         max-size: 10m
