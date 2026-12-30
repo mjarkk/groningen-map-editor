@@ -19,7 +19,12 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 
 - Token: `gme_` and 43 characters (32 random bytes, URL-safe base64). The server keeps its SHA-256 only and shows it once.
 - Roles: `viewer` downloads; `member` also claims and publishes; `admin` also manages people, breaks claims and restores versions.
-- One claim per tile. It ends by publishing, by letting go, or after 7 days (`CLAIM_DAYS`) without renewal. Anybody who publishes must have the claim **now**.
+- One claim per tile, and at most 10 tiles per person at once (`MOST_CLAIMS`, 409 `too_many`). It ends by publishing, by letting go, or one hour (`CLAIM_LASTS`) after the
+  agents of that person last did something. Anybody who publishes must have the claim **now**.
+- Claiming, publishing and letting go is done by agents, through the editor. The web page only shows it; there an admin can end a claim of somebody who is gone.
+- What keeps claims alive is **work**, not an open program: with every `POST /presence` the server sets the end of all claims of that person to one hour after the least
+  `idle` of their agents, and never earlier than it was. Claiming again what is yours does the same.
+- When a claim ran out, the work stays in the copy of the map of that person. They can claim the tile again and go on, unless somebody else published it meanwhile.
 - A publication names the version it was made from (`base`). When that is not the current one, it is refused: nobody overwrites what they have not seen.
 - Several tiles in one publication change together or not at all.
 - All versions are kept. Restoring makes a new version that points to old content.
@@ -28,18 +33,20 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 ## API
 
 `shared/src/api.rs` has the types. JSON under `/api/v1`, with `Authorization: Bearer <token>`. An error is `{"error": "<sentence for people>", "code": "<word>"}` with a fitting status: 400 `bad_request`,
-401 `no_access`, 403 `not_allowed`, 404 `not_found`, 409 `taken` / `not_yours` / `outdated` / `missing_blobs`, 413 `too_large`, 500 `failed`. Times are seconds since 1970. An unknown field is a mistake.
+401 `no_access`, 403 `not_allowed`, 404 `not_found`, 409 `taken` / `too_many` / `not_yours` / `outdated` / `missing_blobs`, 413 `too_large`, 500 `failed`. Times are seconds since 1970. An unknown field is a mistake.
 
 | Request | Answer |
 |---|---|
 | `GET /me` | `{"name", "role", "protocol": 1}` |
 | `GET /tiles` | `{"area": {"x": [a, b], "y": [c, d]}, "now", "tiles": [Tile]}`; every tile that has a version or a claim |
 | `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?}]}`, newest first |
-| `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`. Claiming again what is yours renews it |
+| `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`, or `too_many`. Claiming again what is yours renews it |
 | `POST /claims/release` `{"tiles": [ids]}` | `{"released": [ids]}`; own claims; an admin may end anybody's |
 | `POST /downloads` `{"blobs": [sha256]}` | `{"expires", "blobs": [{"sha256", "size", "url"}]}`; at most 200. Any role. 404 `not_found` with `"missing"` |
 | `POST /uploads` `{"blobs": [{"sha256", "size"}]}` | `{"expires", "present": [sha256], "blobs": [{"sha256", "url", "headers": {..}}]}`; at most 200, each at most 64 MiB. For who has a claim, or an admin. Send with `PUT` and exactly these headers |
 | `POST /publish` `{"tiles": [{"tile", "base", "manifest": sha256, "blobs": [sha256]}], "note", "keep"?}` | `{"tiles": [Tile]}`. `blobs` is all that the manifest needs. 409 `not_yours`, `outdated` (with `"tiles": [Tile]`) or `missing_blobs` (with `"missing"`). `keep: true` keeps the claims |
+| `POST /presence` `{"agents": [{"name", "at": [x, y, z], "eye"?, "fov"?, "above"?, "doing", "idle"}]}` | `{"changed", "now", "until": {"<name>": time}, "people": [{"name", "agents"}]}`: tells where your agents are and gives everybody's. Any role |
+| `GET /presence` | the same, without telling anything |
 | `POST /restore` `{"tile", "version"}` | `{"tile": Tile}`; admin; refused while another has the claim |
 | `PUT /area` `{"x": [a, b], "y": [c, d]}` | the same back; admin |
 | `GET /people` | `{"people": [{"name", "role", "since", "last_seen"?}]}`; admin |
@@ -50,6 +57,12 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 
 `Tile`: `{"id", "version", "manifest": {"sha256", "size"} | null, "by"?, "at"?, "note"?, "claim": Claim | null}`.
 `Claim`: `{"tile", "by", "since", "until", "note"?}`.
+
+**Presence**: an editor tells where its agents look and what they do, every 3 seconds while they work and every 20 seconds otherwise. That takes the place of what it
+told before, and is forgotten 45 seconds after the last word (`PRESENT`), or at once with an empty list. It is kept in memory only, never on disk. `changed` is a number that
+differs after every change of a claim, a version or the area, so that nobody has to ask for all tiles to stay up to date. A claim that only lasts longer is no such change:
+`until` has the time at which the claims of everybody end. At most 64 agents of a person, names up to 40
+characters and `doing` up to 200, without control characters; numbers must be finite. More is refused with 400.
 
 The size and the SHA-256 of an upload are part of its signature, so R2 refuses anything else. Before a version becomes current, the server looks in R2 whether every new
 file is there with that size and checksum.

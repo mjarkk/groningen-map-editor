@@ -1,0 +1,29 @@
+name: groningen-map
+
+services:
+  server:
+    image: groningen-map-server
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+      labels:
+        app: groningen-map
+    env_file: .env
+    ports:
+      # Only for a proxy on this machine: Docker opens ports past the firewall. BIND in .env changes that.
+      - "${BIND:-127.0.0.1}:47900:47900"
+    volumes:
+      # The people, the claims and which version of every tile is the current one. R2 has none of that.
+      - data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  data:

@@ -29,8 +29,6 @@ gpui-kit-assets = "1.1.0"
 gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jpeg-encoder = "0.6"
-webp = { version = "0.3", default-features = false }
-libc = "0.2"
 lz4_flex = "0.11"
 memmap2 = "0.9"
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
@@ -39,7 +37,7 @@ pollster = "0.4"
 postcard = { version = "1", features = ["use-std"] }
 rayon = "1"
 rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 schemars = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -50,11 +48,23 @@ zstd = { version = "0.13", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 meshopt = "0.7.0"
 bcdec_rs = "0.2.1"
-openh264 = "0.9.10"
-openh264-sys2 = "0.9.10"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 ash = "0.38"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Without `runtime_shaders` the build needs Xcode's separate Metal Toolchain.

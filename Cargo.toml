@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["editor", "shared"]
+members = ["editor", "shared", "server"]
 
 [profile.dev]
 opt-level = 1

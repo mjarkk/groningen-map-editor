@@ -71,6 +71,7 @@ pub enum Code {
     NotAllowed,
     NotFound,
     Taken,
+    TooMany,
     NotYours,
     Outdated,
     MissingBlobs,
@@ -109,6 +110,7 @@ pub struct Claim {
     pub tile: Place,
     pub by: String,
     pub since: u64,
+    /// Later when its owner went on working; [`Presence`] has the current time.
     pub until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -308,6 +310,68 @@ pub struct NewToken {
     pub name: String,
     pub role: Role,
     pub token: String,
+}
+
+/// Tiles that one person may have claimed at once.
+pub const MOST_CLAIMS: usize = 10;
+/// The claims of a person end so many seconds after their agents last did something.
+pub const CLAIM_LASTS: u64 = 3600;
+
+/// Who said nothing for so many seconds is no longer shown.
+pub const PRESENT: u64 = 45;
+/// Of one person, in [`Present`].
+pub const MOST_AGENTS: usize = 64;
+/// Characters of the name of an agent and of what it does.
+pub const LONGEST_NAME: usize = 40;
+pub const LONGEST_DOING: usize = 200;
+
+/// Where an agent is at work: its last picture, or the place of its last edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAt {
+    pub name: String,
+    /// In coordinates of the map.
+    pub at: [f32; 3],
+    /// From where it looks at that; None when it only worked there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye: Option<[f32; 3]>,
+    /// Degrees from bottom to top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov: Option<f32>,
+    /// For a picture from straight above: metres from bottom to top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<f32>,
+    #[serde(default)]
+    pub doing: String,
+    /// Seconds since it last did something.
+    #[serde(default)]
+    pub idle: u32,
+}
+
+/// All agents of one person that are at work now; this takes the place of what was sent before.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Present {
+    pub agents: Vec<AgentAt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonAt {
+    pub name: String,
+    pub agents: Vec<AgentAt>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Presence {
+    /// Another number than before means that a claim or a version changed: time to ask for `/tiles` again.
+    pub changed: u64,
+    /// The clock of the server.
+    pub now: u64,
+    /// When the claims of everybody who has any will end. This moves on while their agents work, without a change of `changed`.
+    #[serde(default)]
+    pub until: std::collections::BTreeMap<String, u64>,
+    /// Everybody whose editor is open, also without agents, and also who asks.
+    pub people: Vec<PersonAt>,
 }
 
 #[cfg(test)]

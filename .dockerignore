@@ -1,0 +1,15 @@
+# The image of the server is built from shared/, server/, web/ and the names of the crates.
+.git
+**/target
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/*.db
+**/*.db-*
+**/data
+projects
+docs
+# Cargo wants the editor to exist, but the image does without its code.
+editor/*
+!editor/Cargo.toml

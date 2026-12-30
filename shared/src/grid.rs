@@ -146,6 +146,15 @@ impl fmt::Display for Tile {
     }
 }
 
+impl Place {
+    pub fn tile(self) -> Option<Tile> {
+        match self {
+            Self::Base => None,
+            Self::At(t) => Some(t),
+        }
+    }
+}
+
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

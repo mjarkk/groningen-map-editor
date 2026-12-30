@@ -1,0 +1,4 @@
+node_modules
+dist
+# The build needs it, also when somebody leaves these files out everywhere.
+!package-lock.json
