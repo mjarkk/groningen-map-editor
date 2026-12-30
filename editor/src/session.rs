@@ -354,7 +354,7 @@ impl Session {
     }
 
     /// Forgets the open project, which must be saved.
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         let _switching = self.switching.lock();
         self.online.detach();
         let mut slot = self.project.lock();

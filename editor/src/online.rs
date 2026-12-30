@@ -350,15 +350,27 @@ impl Session {
     pub fn enter(&self, access: Option<Access>) -> Result<()> {
         self.exclusive(|| {
             let file = self.library.access();
+            let before = Access::read(&file);
+            let mut new = None;
             if let Some(a) = access {
                 self.say("Asking the server");
                 let me = Server::new(a.clone()).me()?;
                 a.write(&file)?;
                 self.library.prepare(&me.name)?;
+                new = Some(me.name);
             }
-            Access::read(&file)?.context("give the address of the server and your token first")?;
+            Access::read(&file)?.context("give your token first")?;
             self.say("Opening the map");
-            self.open(&self.library.map())
+            self.open(&self.library.map())?;
+            let whose = self.online.overview().me.clone();
+            if new.is_none_or(|n| n == whose) || self.world()?.read().touched.is_empty() {
+                return Ok(());
+            }
+            self.close();
+            if let Ok(Some(before)) = before {
+                before.write(&file)?;
+            }
+            bail!("This map has work of {whose} that was not published. Sign in as {whose}, and let an agent publish or release it first")
         })?;
         if let Err(e) = self.look_at_tiles() {
             // Without a network the map that is here can still be seen, and the claimed tiles changed.

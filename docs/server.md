@@ -59,7 +59,8 @@ rounded to a millimetre, so that neighbours share their edge exactly.
 `Claim`: `{"tile", "by", "since", "until", "note"?}`.
 
 **Presence**: an editor tells where its agents look and what they do, every 3 seconds while they work and every 20 seconds otherwise. That takes the place of what it
-told before, and is forgotten 45 seconds after the last word (`PRESENT`), or at once with an empty list. It is kept in memory only, never on disk. `changed` is a number that
+told before, and is forgotten 45 seconds after the last word (`PRESENT`), or at once with an empty list. It is kept in memory only, never on disk. Only the place of the viewpoint
+and the direction go over the network, never a picture: every editor draws what the agents of others see from its own copy of the map. `changed` is a number that
 differs after every change of a claim, a version or the area, so that nobody has to ask for all tiles to stay up to date. A claim that only lasts longer is no such change:
 `until` has the time at which the claims of everybody end. At most 64 agents of a person, names up to 40
 characters and `doing` up to 200, without control characters; numbers must be finite. More is refused with 400.
@@ -75,8 +76,8 @@ The manifest is JSON, compressed with zstd, stored as a blob like all others.
 {
   "format": "groningen-tile-1",
   "tile": "16984-10641",
-  "origin": [-469, -582, 0],
-  "outline": [[-468.091, -581.959], [265.795, -569.629], [253.439, 162.432], [-480.336, 150.103]],
+  "outline": [[-468.274, -582.197], [265.612, -569.866], [253.256, 162.195], [-480.518, 149.865]],
+  "packs": {},
   "objects": [],
   "shapes": {},
   "materials": {},
@@ -85,11 +86,20 @@ The manifest is JSON, compressed with zstd, stored as a blob like all others.
 }
 ```
 
-- **objects**: `{"id", "class", "group", "name"?, "pos", "rot"?, "scale"?, "shape"?, "nodes"?, "fields"}` in coordinates of the map. A model whose points are given relative to `origin` stands at `origin`.
-- **shapes**: name -> `{"blob", "at", "vertices", "indices", "parts", "collision_node"?, "billboard"?, "script"?}`. `blob` is the SHA-256 of a pack. Unpacked it holds, at byte `at`, the points (24 bytes
-  each: position 3 x f32, normal 2 x i16 octahedral, uv 2 x f32), and then the indices (u32). All little-endian.
-- A **pack** is one zstd frame of at most 32 MiB unpacked. In front of compression the bytes are put in columns, see `editor/src/tile.rs`. A new version keeps the packs of the version before for what did not change.
+- **outline**: the corners, for other programs; the editor computes them. `base` has none.
+- **packs**: SHA-256 -> `{"size", "raw", "shared"?}`: the files with the models, packed and unpacked size. `shared`: other tiles use it too.
+- **objects**: `{"id", "class", "group", "name"?, "pos", "rot"?, "scale"?, "shape"?, "nodes"?, "fields"}` in coordinates of the map. `rot` is the matrix M in
+  `world = M * point`, row by row, without scale. Ground, roads and all else that was cut on the borders stands at the origin of its tile (`Tile::origin`, whole metres), so that its points are small numbers.
+- **shapes**: name -> `{"blob", "at", "vertices", "indices", "parts", "collision_node"?, "billboard"?, "script"?}`. `blob` is one of `packs`; unpacked, the model starts at
+  byte `at` with its points and then its indices, in columns.
+- **Points** are 24 bytes: position 3 x f32, normal 2 x i16 octahedral, uv 2 x f32; so six numbers of 32 bits. **Indices** are u32. Both are stored as columns: of every number the
+  difference with that of the row before (wrapping), and then of each of the numbers the lowest byte of all rows, the second byte of all rows, and so on. Neighbours differ
+  little, so most of these bytes are zero and pack well. All little-endian. `into_columns` in `editor/src/tile.rs` is this in ten lines.
+- A **pack** is one zstd frame of at most 32 MiB unpacked, unless one model alone is larger. A new version keeps the packs of the version before for what did not change.
 - **materials**: name -> definition, complete for this tile. **files**: path in the level -> `{"blob", "size", "zstd"?}`: textures.
 - **loose**: the part of labels, signals and parking places that lies in this tile.
 
-Two tiles may use one name for different things. What is loaded second then gets another name in the open map.
+Two tiles may use one name or one object number for different things. What is loaded second then gets another one in the open map.
+
+Whoever loads a tile must not trust it: other people made it. The editor refuses one with objects of a class that a map does not need, with fields that BeamNG would run or read a
+file by, with paths outside the level, or with numbers that do not fit (`tile::read`).

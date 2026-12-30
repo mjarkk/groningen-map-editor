@@ -30,7 +30,7 @@ struct Enter {
 
 /// Opens the window. When this person was here before, it goes on to the map by itself, unless `ask`.
 pub(super) fn open(session: Arc<Session>, ask: bool, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
-    let options = window_options(size(px(440.), px(320.)), size(px(380.), px(280.)), cx);
+    let options = window_options(size(px(480.), px(380.)), size(px(400.), px(340.)), cx);
     cx.open_window(options, move |window, cx| {
         set_up(&session, window, cx);
         let known = matches!(Access::read(&session.library.access()), Ok(Some(_)));
