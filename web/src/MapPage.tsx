@@ -5,10 +5,12 @@ import { colourOf } from './colours'
 import { moment } from './dates'
 import { Confirm, type Question } from './Dialog'
 import { History } from './History'
-import { BASE, type View, describe, kindOf, sizeOf, squareOf, tilesText, timeLeft, within } from './logic'
+import { BASE, type View, kindOf, squareOf, timeLeft, within } from './logic'
 import { squareAt } from './place'
 import { Sign, TileMap } from './TileMap'
 import { useAction } from './useAction'
+
+const RELEASES = 'https://github.com/mjarkk/groningen-map-editor/releases'
 
 export interface PageProps {
   call: Call
@@ -89,7 +91,16 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: PageProps) {
         {problem && <p role="alert">{problem}</p>}
 
         {chosen === null ? (
-          <Overview {...{ tiles, me }} onChoose={setChosen} />
+          <>
+            <section>
+              <h2>Work on the map</h2>
+              <p>You need the latest release of the editor. It asks for the same token as this page.</p>
+              <a className="download" href={RELEASES} target="_blank" rel="noreferrer">
+                Download the app
+              </a>
+            </section>
+            <Overview me={me} />
+          </>
         ) : (
           <section>
             <div className="title">
@@ -162,33 +173,10 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: PageProps) {
   )
 }
 
-function Overview({
-  tiles: { area, tiles, now },
-  me,
-  onChoose,
-}: {
-  tiles: Tiles
-  me: Me
-  onChoose: (id: TileId) => void
-}) {
-  const squares = tiles.filter((t) => t.id !== BASE)
-  const base = tiles.find((t) => t.id === BASE)
-  const made = squares.filter((t) => t.version > 0).length
-  const claimed = squares.filter((t) => t.claim).length
+function Overview({ me }: { me: Me }) {
   return (
     <section>
       <h2>All tiles</h2>
-      <p>
-        {tilesText(sizeOf(area))} in the area. {made} {made === 1 ? 'has' : 'have'} a version, {claimed}{' '}
-        {claimed === 1 ? 'is' : 'are'} claimed. Select one to see more.
-      </p>
-      <p>
-        <button type="button" className="link" onClick={() => onChoose(BASE)}>
-          Base
-        </button>
-        , with the sky, the sun and the settings of the whole map, is {describe(base, me.name, now)}.
-      </p>
-      <p>Agents claim and publish through the editor. A claim ends an hour after the last work.</p>
       <ul className="legend" aria-label="What the squares mean">
         <li>
           <i className="square free">

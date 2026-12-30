@@ -138,6 +138,21 @@ button.link {
   text-decoration: underline;
 }
 
+.download {
+  padding: 0.8rem 1rem;
+  border-radius: 6px;
+  background: var(--yours);
+  color: var(--on-main);
+  font-size: 1.15rem;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+.download:hover {
+  text-decoration: underline;
+}
+
 [role='alert'] {
   color: var(--danger);
   border-left: 3px solid currentcolor;
