@@ -11,11 +11,12 @@ use gpui_component::{
     v_flex,
 };
 
-use super::{LOOK_FOR_CHANGES, open_editor, quit, set_up, window_options};
+use super::{LOOK_FOR_CHANGES, open_editor, quit, set_up, update_button, window_options};
 use crate::library;
 use crate::mcp;
 use crate::remote::Access;
 use crate::session::Session;
+use crate::update::{self, State};
 
 struct Enter {
     session: Arc<Session>,
@@ -25,6 +26,8 @@ struct Enter {
     opening: bool,
     problem: Option<SharedString>,
     status: String,
+    /// One that is too old for the server cannot get further than this window.
+    update: State,
     _tick: Task<()>,
 }
 
@@ -63,8 +66,9 @@ impl Enter {
                         return true;
                     }
                     let status = this.session.status();
-                    if status != this.status {
-                        this.status = status;
+                    let update = update::state();
+                    if status != this.status || update != this.update {
+                        (this.status, this.update) = (status, update);
                         cx.notify();
                     }
                     false
@@ -75,7 +79,21 @@ impl Enter {
             }
         });
         let status = session.status();
-        Self { session, token, _typed: typed, opening: false, problem: None, status, _tick: tick }
+        Self { session, token, _typed: typed, opening: false, problem: None, status, update: State::default(), _tick: tick }
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = cx.background_spawn(async move { session.restart() }).await {
+                this.update(cx, |this, cx| {
+                    this.problem = Some(format!("{e:#}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,7 +190,11 @@ impl Render for Enter {
                     .when(self.opening, |d| {
                         d.child(div().text_sm().text_color(muted).child(self.status.clone()))
                     })
-                    .children(self.problem.clone().map(|p| div().text_sm().text_color(danger).child(p))),
+                    .children(self.problem.clone().map(|p| div().text_sm().text_color(danger).child(p)))
+                    .when(matches!(self.update, State::Ready(_)), |d| {
+                        let restart = cx.listener(|this, _, _, cx| this.restart(cx));
+                        d.child(h_flex().child(update_button(&self.update).disabled(self.opening).on_click(restart)))
+                    }),
             )
     }
 }

@@ -78,6 +78,16 @@ fn end_beside(session: &Arc<Session>) {
     std::thread::spawn(move || desktop::end(&session));
 }
 
+/// Shown when a newer version is installed than the one that runs.
+fn update_button(update: &State) -> Button {
+    let label = match update {
+        State::Ready(v) => format!("Update available: {v}"),
+        _ => "Update available".into(),
+    };
+    let button = Button::new("restart").small().primary().label(label);
+    button.tooltip("It is installed. A click saves and restarts; agents can go on right after")
+}
+
 pub(crate) fn quit(session: &Session, cx: &mut App) {
     #[cfg(target_os = "macos")]
     if session.starts_again()
@@ -1597,15 +1607,7 @@ impl Editor {
             Self::watch,
         );
         let restart = self.outdated.then(|| {
-            let label = match &self.update {
-                State::Ready(v) => format!("Update available: {v}"),
-                _ => "Update available".into(),
-            };
-            Button::new("restart")
-                .small()
-                .primary()
-                .label(label)
-                .tooltip("It is installed. A click saves and restarts; agents can go on right after")
+            update_button(&self.update)
                 .on_click(cx.listener(|this, _, _, cx| {
                     let session = this.session.clone();
                     this.work(cx, move |_| session.restart())
