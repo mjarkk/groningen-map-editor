@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use crate::grid::Place;
 
 /// Also another one when the format of the tiles changes: a program that does not know it stops here, instead of at the first tile.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// Of one file in the storage.
 pub const LARGEST_BLOB: u64 = 64 << 20;
 /// In one request for addresses.

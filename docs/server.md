@@ -62,8 +62,8 @@ else and does one tile at a time, `base` too; tiles that somebody has claimed go
 - `groningen-map-server check` only reads: it says for every tile whether it can be converted, and what of it gets lost. It also works before the update, beside a server of
   before.
 
-`protocol` of `GET /me` is another number since this format, 2. Editors that know only 1 stop there and say that they must be updated; they can still update themselves. An editor of
-now lets people look at the map of a server with protocol 1, but not work.
+`protocol` of `GET /me` is another number for every format: 3 now. Editors that know only a lower one stop there and say that they must be updated; they can still update themselves. An
+editor of now lets people look at the map of a server with a lower protocol, but not work.
 
 ## Checklist
 
@@ -76,7 +76,7 @@ now lets people look at the map of a server with protocol 1, but not work.
 
 | Request | Answer |
 |---|---|
-| `GET /me` | `{"name", "role", "protocol": 2}` |
+| `GET /me` | `{"name", "role", "protocol": 3}` |
 | `GET /tiles` | `{"area": {"x": [a, b], "y": [c, d]}, "rows": [[y, a, b]], "now", "tiles": [Tile]}`; every tile that has a version or a claim. `rows` are the tiles that may be claimed, from column a to b; `area` is the rectangle around them |
 | `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?, "converted_from"?}]}`, newest first |
 | `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`, or `too_many`. Claiming again what is yours renews it |
@@ -128,7 +128,7 @@ The manifest is JSON, compressed with zstd, stored as a blob like all others. At
 
 ```json
 {
-  "format": "groningen-tile-2",
+  "format": "groningen-tile-3",
   "tile": "16984-10641",
   "outline": [[-468.274, -582.197], [265.612, -569.866], [253.256, 162.195], [-480.518, 149.865]],
   "packs": {},
@@ -167,11 +167,12 @@ object: it finds it again by this.
 | Kind | Fields |
 |---|---|
 | `model` | `collision`: `none`, `simple` (the parts with detail -1) or `mesh` (what is drawn). `night_glow`: the colour in which it shines at night, for materials with `glow_by_object`. `signal`: which traffic light of `signals.json` it is. `color`, `color_2`, `color_3`: for materials with `color_by_object` |
-| `road` | Where traffic drives; not drawn. `nodes` has the middle and the width of it. `one_way`, `lanes_left`, `lanes_right`, `speed_limit` in metres per second, `drivability` from 0 to 1, `gated`, `material` |
+| `road` | Where traffic drives; not drawn. `nodes` has the middle and the width of it. `one_way`, `lanes_left`, `lanes_right`, `speed_limit` in metres per second, `drivability` from 0 to 1, `gated`, `material`. `signals`: the names of the traffic lights that one stops for on this road, at most 32 |
 | `water` | A block of 1 x 1 x 1 m times `scale`. `color`, `underwater_color`, `clarity`, `waves`, `ripples`, `foam`, `reflectivity` |
 | `spot_light` | Shines along its y axis. `color`, `brightness`, `intensity`, `range` in metres, `inner_angle` and `outer_angle` in degrees, `shadows`, `on`: `night`, `always` or `never` |
 | `point_light` | The same, with `radius` in the place of `range` and the angles |
 | `start` | Where one who opens the map can begin |
+| `signal` | What a traffic light means for traffic; not drawn, and beside the models of the light. It stands at the head of the light, and its y axis points to those who have to look at it. `signal`: its name in `signals.json`. `stop`: [x, y, z] on the road, where one stops for it, in the lane that waits. `road`: the `key` of that road, which has the name in its `signals` |
 
 Only in `base`: `group` (`automatic_ground`), `sky` (`brightness`, `shadow_distance`, `scattering`), `sun` (`latitude`, `longitude`, `axis_tilt`, `time`), `fog` (`color`, `density`, `height`,
 `visible_distance`), `clouds` (`color`, `coverage`, `height`, `wind_speed`) and `plane`, flat ground without end (`material`, `picture_size` in metres).
@@ -196,5 +197,6 @@ All that ends in `map` is the path of a picture in the map, such as `art/generat
 Whoever loads a tile must not trust it: other people made it. `Manifest::check` in `shared/src/tile.rs` allows only the kinds and fields above, with values that fit, only paths that stay
 in the map and name a picture, and only possible numbers; `tile::read` in the editor also checks the packs and the models. So nothing in a tile can be a script, or name a file to read.
 
-**`groningen-tile-1`** is the format of before, with the names of the game for which the map was made first. `shared/src/old.rs` is the only place that knows them. The editor still
-reads it, checks it as strictly as before the translation, and then once more as every other tile. Nothing writes it any more.
+**`groningen-tile-2`** is the same without the kind `signal` and the field `signals` of a road. **`groningen-tile-1`** is the format before that, with the names of the game for which the
+map was made first. `shared/src/old.rs` translates both, and is the only place that knows those names. The editor still reads them, checks them as strictly as before the translation, and
+then once more as every other tile. Nothing writes them any more.

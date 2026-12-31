@@ -61,6 +61,20 @@ What gives light in reality has a light in the map, so that it shows where light
 - When you move, turn or remove a lamp, do the same with its light.
 - Look at the result with `look` and `show: ["lights"]`: a cone shows where a light shines and how wide, a globe that it shines all around.
 
+## Traffic lights
+
+The models show a traffic light; a `signal` object says what it means for who drives, rides or walks. There is one for every approach that waits: two poles that show the same to the same
+lane share one.
+
+- Put it at the head of the light, and aim it with `aim` at those who have to look at it, which is against the way they go: [0, -1, 0] for who goes north.
+- `signal` is the name of the light in `signals.json`, the same as in the field `signal` of its lenses. There, `pos` is where one stops and `dir` the way one goes: take them for `stop` and
+  for the aim, after you looked that they fit what is on the ground.
+- `stop` is [x, y, z] on the road, at the stop line, in the middle of the lane that waits.
+- `road` is the `key` of the road of the traffic network on which `stop` lies (`find` with `full` gives it). Add the name of the light to the `signals` of that road as well; `check` says
+  what does not fit.
+- A road without a `key` gets one that no other has.
+- Look with `look` and `show: ["roads"]`: a red bar shows where one stops.
+
 ## Keep the map light
 
 Everybody downloads the map, and the card has to hold it.

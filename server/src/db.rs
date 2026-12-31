@@ -7,6 +7,7 @@ use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use shared::api::{Role, Sha};
 use shared::grid::Place;
+use shared::tile::FORMAT;
 
 const SCHEMA: &str = "
 CREATE TABLE people (
@@ -157,6 +158,11 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<()> {
     if format <= 1 {
         tx.execute_batch(ADDED)?;
     }
+    // Which lists are in the current format is another question when that format is another one.
+    if setting(&tx, "format")?.as_deref() != Some(FORMAT) {
+        tx.execute("DELETE FROM current_lists", [])?;
+        set(&tx, "format", FORMAT)?;
+    }
     tx.commit()
 }
 
@@ -254,5 +260,27 @@ impl<T: Column> FromSql for Text<T> {
         T::read(text)
             .map(Self)
             .ok_or_else(|| FromSqlError::Other(format!("{text:?} does not belong here").into()))
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_format_makes_all_lists_wait_again() {
+        let mut db = Connection::open_in_memory().unwrap();
+        prepare(&mut db).unwrap();
+        let listed = |db: &Connection| {
+            let count = "SELECT COUNT(*) FROM current_lists";
+            db.query_row(count, [], |r| r.get::<_, u32>(0)).unwrap()
+        };
+        db.execute_batch("INSERT INTO blobs (sha256, size, announced) VALUES ('a', 1, 0); INSERT INTO current_lists VALUES ('a');")
+            .unwrap();
+        prepare(&mut db).unwrap();
+        assert_eq!(listed(&db), 1);
+        db.execute("UPDATE settings SET value = 'groningen-tile-2' WHERE name = 'format'", []).unwrap();
+        prepare(&mut db).unwrap();
+        assert_eq!(listed(&db), 0);
     }
 }

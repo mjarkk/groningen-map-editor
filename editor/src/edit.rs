@@ -16,6 +16,7 @@ use crate::build::{self, Cut};
 use crate::geom::{Caster, inside};
 use crate::labels;
 use crate::lights;
+use crate::signals::{self, OWN_FIELDS};
 use crate::model::{COLLISION_DETAIL, Draft, Kind, Object, Part, Shape, World, bounds, now};
 
 fn kinds(_: &mut SchemaGenerator) -> Schema {
@@ -188,7 +189,7 @@ pub struct Op {
     pub on_ground: bool,
     /// Degrees counter-clockwise from above. Removes any tilt.
     pub yaw: Option<f64>,
-    /// The direction in which a spot_light shines, [x, y, z]: [0, 0, -1] is straight down, which a new one does by itself. How wide it
+    /// The direction in which a spot_light shines or a signal faces, [x, y, z]: [0, 0, -1] is straight down, which a new one does by itself. How wide it
     /// shines and how far are `fields`: outer_angle and inner_angle (the brightest part) in degrees from edge to edge, range in metres.
     pub aim: Option<[f64; 3]>,
     /// Turn by this many degrees, keeping a tilt.
@@ -235,7 +236,7 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
         None => o.kind == kind,
     });
     let mut fields = like.map(|o| o.fields()).unwrap_or_default();
-    for own in [KEY_FIELD, "signal"] {
+    for own in OWN_FIELDS {
         fields.remove(own);
     }
     if kind == Kind::Model && like.is_none() {
@@ -254,7 +255,12 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     };
     Ok(Object {
         id: 0,
-        rot: (kind == Kind::SpotLight).then_some(lights::DOWN),
+        rot: match kind {
+            Kind::SpotLight => Some(lights::DOWN),
+            // Facing south until it is aimed.
+            Kind::Signal => Some(lights::aimed([0.0, -1.0, 0.0])?),
+            _ => None,
+        },
         kind,
         group: like.map_or("agents".into(), |o| o.group.clone()),
         name: String::new(),
@@ -299,13 +305,14 @@ fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
         for n in &mut o.nodes {
             (0..3).for_each(|i| n[i] += d[i]);
         }
+        signals::shift(o, d)?;
     }
     if let Some(y) = op.yaw {
         o.set_yaw(y);
     }
     if let Some(to) = op.aim {
-        if o.kind != Kind::SpotLight {
-            bail!("only a spot_light takes `aim`: a point_light shines all around, and other things turn with `yaw`");
+        if !matches!(o.kind, Kind::SpotLight | Kind::Signal) {
+            bail!("only a spot_light and a signal take `aim`: a point_light shines all around, and other things turn with `yaw`");
         }
         if op.yaw.is_some() {
             bail!("give `aim` or `yaw`, not both");

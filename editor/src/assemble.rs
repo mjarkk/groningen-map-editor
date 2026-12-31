@@ -24,6 +24,7 @@ use crate::files::{Edited, MapFile};
 use crate::model::{
     COLLISION_DETAIL, Draft, Kind, Material, Object, Shape, Vertex, World, bounds, key_of, pack_normal,
 };
+use crate::signals::OWN_FIELDS;
 use crate::simplify::{detail_at, seen_until, simplify, thickness};
 use crate::store::Scratch;
 use crate::tile::place_of;
@@ -1184,7 +1185,7 @@ fn usual_fields(world: &World, shapes: &HashSet<&str>) -> HashMap<String, Map<St
             continue;
         };
         let mut f = o.fields();
-        for own in [KEY_FIELD, "signal"] {
+        for own in OWN_FIELDS {
             f.remove(own);
         }
         let text = Value::Object(f).to_string();

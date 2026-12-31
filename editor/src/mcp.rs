@@ -167,7 +167,8 @@ struct Above {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum Show {
-    /// Roads of the traffic network: blue one-way with arrows, green two-way. And every parking place in purple.
+    /// Roads of the traffic network: blue one-way with arrows, green two-way. Every parking place in purple. And every signal: a red
+    /// bar where one stops for it, with a line to the signal.
     Roads,
     /// Every spot_light and point_light in yellow: a cone in the direction and as wide as it shines, or a globe for what shines all around.
     Lights,

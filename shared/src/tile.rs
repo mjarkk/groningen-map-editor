@@ -14,11 +14,13 @@ use serde_json::{Map, Value};
 use crate::api::{Blob, LARGEST_BLOB, Sha};
 use crate::grid::Place;
 
-pub const FORMAT: &str = "groningen-tile-2";
+pub const FORMAT: &str = "groningen-tile-3";
 /// Of a list, unpacked.
 pub const LARGEST_LIST: u64 = 64 << 20;
 /// Bytes in a field.
 const LONGEST_TEXT: usize = 300;
+/// Texts in a field that is a list of them.
+const MOST_TEXTS: usize = 32;
 /// What a tile may bring along.
 pub const PICTURES: [&str; 4] = ["dds", "png", "jpg", "jpeg"];
 /// Models in it are automatic ground, which every program lays itself.
@@ -155,10 +157,12 @@ pub enum Kind {
     Clouds,
     /// Flat ground without end.
     Plane,
+    /// What a traffic light means for traffic: where it stands, which way it faces and where one stops for it.
+    Signal,
 }
 
 impl Kind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Model,
         Self::Road,
         Self::Water,
@@ -171,10 +175,11 @@ impl Kind {
         Self::Fog,
         Self::Clouds,
         Self::Plane,
+        Self::Signal,
     ];
     /// The others are only in `base`.
-    pub const IN_TILES: [Self; 6] =
-        [Self::Model, Self::Road, Self::Water, Self::SpotLight, Self::PointLight, Self::Start];
+    pub const IN_TILES: [Self; 7] =
+        [Self::Model, Self::Road, Self::Water, Self::SpotLight, Self::PointLight, Self::Start, Self::Signal];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -190,6 +195,7 @@ impl Kind {
             Self::Fog => "fog",
             Self::Clouds => "clouds",
             Self::Plane => "plane",
+            Self::Signal => "signal",
         }
     }
 
@@ -217,7 +223,11 @@ impl Kind {
                     field("one_way", Flag),
                     field("gated", Flag),
                     field("material", Text),
+                    field("signals", Texts),
                 ]
+            }
+            Self::Signal => const {
+                &[KEY, field("signal", Text), field("stop", Numbers(3)), field("road", Text)]
             }
             Self::Water => const {
                 &[
@@ -326,6 +336,7 @@ pub enum Holds {
     Numbers(usize),
     One(&'static [&'static str]),
     Text,
+    Texts,
     /// Path of one in the map.
     Picture,
 }
@@ -398,6 +409,7 @@ impl Holds {
             Self::Numbers(n) => v.as_array().is_some_and(|a| a.len() == n && a.iter().all(number)),
             Self::One(of) => v.as_str().is_some_and(|s| of.contains(&s)),
             Self::Text => text(v),
+            Self::Texts => v.as_array().is_some_and(|a| a.len() <= MOST_TEXTS && a.iter().all(text)),
             Self::Picture => text(v) && v.as_str().is_some_and(is_picture),
         }
     }
@@ -411,6 +423,7 @@ impl fmt::Display for Holds {
             Self::Numbers(n) => write!(f, "a list of {n} numbers"),
             Self::One(of) => write!(f, "one of {}", names(of.iter().copied())),
             Self::Text => write!(f, "a text of at most {LONGEST_TEXT} bytes"),
+            Self::Texts => write!(f, "a list of at most {MOST_TEXTS} texts of at most {LONGEST_TEXT} bytes"),
             Self::Picture => f.write_str("the path of a picture in the map, such as art/generated/tex/brick.png"),
         }
     }
@@ -605,6 +618,9 @@ mod tests {
             (Kind::SpotLight, "", json!({"range": "12"})),
             (Kind::SpotLight, "", json!({"range": 1e300})),
             (Kind::Sky, "", json!({})),
+            (Kind::Road, "", json!({"signals": "a"})),
+            (Kind::Road, "", json!({"signals": [1]})),
+            (Kind::Signal, "", json!({"stop": [1, 2]})),
         ] {
             assert!(ok(kind, name, v.clone()).is_err(), "{kind} {name} {v}");
         }

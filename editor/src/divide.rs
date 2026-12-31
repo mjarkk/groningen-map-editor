@@ -686,7 +686,7 @@ fn divide_object(
     let plain = |list: Vec<Object>| list.into_iter().map(|o| (o, None)).collect();
     match (o.kind, w.shape_of(o)) {
         (Kind::Model, Some(s)) if once => divide_model(o, s, buildings),
-        (Kind::Model | Kind::SpotLight | Kind::PointLight, s) => {
+        (Kind::Model | Kind::SpotLight | Kind::PointLight | Kind::Signal, s) => {
             let pos = DVec2::new(o.pos[0], o.pos[1]);
             let middle = s.map(|s| {
                 let (a, b) = box_of(s, &transform(o));
