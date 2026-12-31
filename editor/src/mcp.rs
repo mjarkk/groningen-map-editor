@@ -58,7 +58,7 @@ it is how the others and the person at the window see who does what.
 Read `rules` before your first change: it says what belongs in the map and what does not, such as labels, cars, parking places and lights.
 The map is divided into tiles of about 734 x 732 m. You can look everywhere, but change only what lies in tiles that your person has claimed; \
 an edit elsewhere is refused and says which tile it is in. `tiles` shows them, claims, and publishes. Claim only what your task needs, because \
-nobody else can work there meanwhile: at most 10 at once, and they end after an hour in which you do nothing. What you do reaches the others \
+nobody else can work there meanwhile: at most 16 at once, and they end after an hour in which you do nothing. What you do reaches the others \
 only when it is published, and what they publish comes into this map by itself, except in tiles that your person has claimed or changed. \
 Publish when the work in a tile is good and whole: that makes it the version everybody gets, and ends the claim. Go through the list of `checklist` before you do. \
 Ask your person first when they did not say that you may publish, and \
@@ -518,7 +518,7 @@ struct TilesArgs {
     agent: String,
     /// list: the tiles that are claimed, changed here or older here than on the server, or those in `tiles` and `at`; `all` for every one.
     /// claim: get the only right to change these tiles, all or none, and their current version with that of the tiles around. A person has
-    /// at most 10 at once. A claim ends an hour after your person's agents last used these tools: during long work without them, claim
+    /// at most 16 at once. A claim ends an hour after your person's agents last used these tools: during long work without them, claim
     /// again now and then. When it ran out, what was changed is still here: claim again and go on.
     /// fetch: get the current version of tiles; without `tiles` of the whole map, which is large the first time. New versions
     /// come by themselves, and new tiles too once most of the map is here, unless the person turned that off: then this gets them.

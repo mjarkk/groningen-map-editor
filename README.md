@@ -57,7 +57,7 @@ saves and restarts; nothing happens until you click. Config → Map shows the ve
    tiles come by themselves too. When something looks wrong, *Refresh all* in Config → Tiles loads every tile again.
 
 - Claiming is done by agents only, with their tool `tiles`. The window and the page show the claims.
-- A person has at most 10 tiles at once. A claim ends after an hour in which none of their agents did anything. The work stays on your computer: claim the tile again and go on.
+- A person has at most 16 tiles at once. A claim ends after an hour in which none of their agents did anything. The work stays on your computer: claim the tile again and go on.
 - Anybody can leave feedback on a spot, also in tiles of others: with the button *Feedback* or a right click on the map. It shows once you are close to it. Agents search it
   with their tool `feedback`, by tile, area, neighbourhood, author, text or age.
 - What belongs in the map and what does not is in [docs/rules.md](docs/rules.md). Agents read it with their tool `rules`.

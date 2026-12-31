@@ -323,7 +323,7 @@ pub struct NewToken {
 }
 
 /// Tiles that one person may have claimed at once.
-pub const MOST_CLAIMS: usize = 10;
+pub const MOST_CLAIMS: usize = 16;
 /// The claims of a person end so many seconds after their agents last did something.
 pub const CLAIM_LASTS: u64 = 3600;
 
