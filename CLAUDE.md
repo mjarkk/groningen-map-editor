@@ -40,7 +40,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 - `tile::harmless` says what may be in a tile at all: nothing that BeamNG would run. It is checked on every edit, before publishing and on reading.
 - Every tile has its own ground; `base` has none. Models in `art/automatic_ground/` are the program's own: people cannot place them, and a tile that has one is refused.
 - Labels are made and changed through the MCP tool `labels` only: the window just shows them.
-- Claiming happens through the MCP tool `tiles` only: no button for it in the window or on the page. At most 10 tiles, one hour without work; the server decides both.
+- Claiming happens through the MCP tool `tiles` only: no button for it in the window or on the page. At most 16 tiles, one hour without work; the server decides both.
 - Only positions of agents go to the server, never pictures. The window draws what they see itself: small, one at a time, and not while BeamNG runs.
 - Work that was not published is never thrown away by itself: not when a claim ends, not when another published first, not when somebody else signs in. Only `discard` does.
 - A stored file never changes. A changed format gets a new name in `FORMAT`.

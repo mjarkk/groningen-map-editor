@@ -179,37 +179,37 @@ async fn little_is_written_and_a_restart_costs_a_minute_at_most() {
 }
 
 #[tokio::test]
-async fn at_most_ten_tiles() {
+async fn at_most_sixteen_tiles() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Admin).await;
-    let tiles: Vec<String> = (0..12).map(|i| format!("{}-10640", 16976 + i)).collect();
+    let tiles: Vec<String> = (0..18).map(|i| format!("{}-10640", 16970 + i)).collect();
     let tiles: Vec<&str> = tiles.iter().map(String::as_str).collect();
     bench
-        .claim(&kim, &tiles[..11])
+        .claim(&kim, &tiles[..17])
         .await
         .refused(409, "too_many");
     assert!(
         bench.tiles().await.tiles.is_empty(),
         "then nothing is claimed"
     );
-    bench.claim(&kim, &tiles[..9]).await.good::<Claims>();
+    bench.claim(&kim, &tiles[..15]).await.good::<Claims>();
     bench
-        .claim(&kim, &[tiles[9], "base"])
+        .claim(&kim, &[tiles[15], "base"])
         .await
         .refused(409, "too_many");
     bench.claim(&kim, &["base"]).await.good::<Claims>();
     bench
-        .claim(&kim, &[tiles[9]])
+        .claim(&kim, &[tiles[15]])
         .await
         .refused(409, "too_many");
     // What is theirs already does not count twice.
-    bench.claim(&kim, &tiles[..9]).await.good::<Claims>();
+    bench.claim(&kim, &tiles[..15]).await.good::<Claims>();
     bench
-        .claim(&kim, &[tiles[0], tiles[9]])
+        .claim(&kim, &[tiles[0], tiles[15]])
         .await
         .refused(409, "too_many");
-    // Others have their own ten.
-    bench.claim(OWNER, &tiles[9..]).await.good::<Claims>();
+    // Others have their own sixteen.
+    bench.claim(OWNER, &tiles[15..]).await.good::<Claims>();
     let wish = json!({"tiles": [tiles[0], tiles[1]]});
     bench
         .post(&kim, "/claims/release", wish)
@@ -218,7 +218,7 @@ async fn at_most_ten_tiles() {
     bench.claim(&kim, &tiles[..2]).await.good::<Claims>();
     // What ran out does not count.
     bench.wait(HOUR);
-    bench.claim(&kim, &tiles[..10]).await.good::<Claims>();
+    bench.claim(&kim, &tiles[..16]).await.good::<Claims>();
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ the map, and goes when the person claims the tile there. For the others it stays
 
 - Token: `gme_` and 43 characters (32 random bytes, URL-safe base64). The server keeps its SHA-256 only and shows it once.
 - Roles: `viewer` downloads; `member` also claims and publishes; `admin` also manages people, breaks claims and restores versions.
-- One claim per tile, and at most 10 tiles per person at once (`MOST_CLAIMS`, 409 `too_many`). It ends by publishing, by letting go, or one hour (`CLAIM_LASTS`) after the
+- One claim per tile, and at most 16 tiles per person at once (`MOST_CLAIMS`, 409 `too_many`). It ends by publishing, by letting go, or one hour (`CLAIM_LASTS`) after the
   agents of that person last did something. Anybody who publishes must have the claim **now**.
 - Claiming, publishing and letting go is done by agents, through the editor. The web page only shows it; there an admin can end a claim of somebody who is gone.
 - What keeps claims alive is **work**, not an open program: with every `POST /presence` the server sets the end of all claims of that person to one hour after the least
