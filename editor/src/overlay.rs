@@ -9,6 +9,7 @@ use crate::lights;
 use crate::model::{Object, World, now};
 use crate::online::{Overview, Shown, color_of};
 use crate::parking;
+use crate::signals;
 use crate::render::{Camera, Flat, Line, Picture, View};
 use crate::session::Agent;
 
@@ -78,7 +79,27 @@ pub fn roads(
             }
         }
     }
+    stops(world, around, radius, lines, flats);
     parked(world, around, radius, lines, flats);
+}
+
+/// Where one stops for a signal: a red bar, with a line to the signal and a stroke the way that faces.
+fn stops(world: &World, around: Vec3, radius: f32, lines: &mut Vec<Line>, flats: &mut Vec<Flat>) {
+    /// Tiles of others could have any number, and all of them must fit in one buffer of the card.
+    const MOST: usize = 20_000;
+    const RED: [f32; 4] = [1.0, 0.08, 0.05, 0.95];
+    let all = world.around(around.x, around.y, radius);
+    for s in all.into_iter().filter_map(|o| signals::of(o)).take(MOST) {
+        lines.push(line(s.at, s.at + s.facing, RED, 3.0));
+        let Some(stop) = s.stop.map(|p| p + Vec3::Z * 0.15) else {
+            continue;
+        };
+        let across = Vec3::new(s.facing.y, -s.facing.x, 0.0).normalize_or_zero() * 1.5;
+        let thick = s.facing * 0.25;
+        let [a, b, c, d] = [stop - across - thick, stop + across - thick, stop + across + thick, stop - across + thick];
+        flats.extend([a, b, c, a, c, d].map(|v| Flat { pos: v.into(), color: RED }));
+        lines.push(line(stop, s.at, RED, 1.0));
+    }
 }
 
 fn parked(world: &World, around: Vec3, radius: f32, lines: &mut Vec<Line>, flats: &mut Vec<Flat>) {

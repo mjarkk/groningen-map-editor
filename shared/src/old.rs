@@ -161,6 +161,28 @@ pub fn listed(what: &BTreeMap<String, usize>) -> String {
     all
 }
 
+/// The format between that one and the current one: the same, but without signals and the list of them on a road.
+pub const SECOND: &str = "groningen-tile-2";
+
+/// Reads a list in either format of before and gives it in the current one. `place` is the tile it was given out as.
+pub fn any(list: &[u8], place: Place) -> Result<(Manifest, Left), String> {
+    match crate::tile::format_of(list).as_deref() {
+        Some(SECOND) => second(list, place).map(|m| (m, Left::default())),
+        _ => tile(list, place),
+    }
+}
+
+fn second(list: &[u8], place: Place) -> Result<Manifest, String> {
+    let mut m: Manifest = serde_json::from_slice(list).map_err(|e| format!("it cannot be read: {e}"))?;
+    let newer = |o: &Item| o.kind == Kind::Signal || o.fields.contains_key("signals");
+    if let Some(o) = m.objects.iter().find(|o| newer(o)) {
+        return Err(format!("object {} has what its format did not have yet", o.id));
+    }
+    m.format = crate::tile::FORMAT.into();
+    m.check(place)?;
+    Ok(m)
+}
+
 /// Reads a list in the old format and gives it in the new one, as far as [`Left`] says. `place` is the tile it was given out as.
 pub fn tile(list: &[u8], place: Place) -> Result<(Manifest, Left), String> {
     let old: OldManifest = serde_json::from_slice(list).map_err(|e| format!("it cannot be read: {e}"))?;
@@ -450,7 +472,7 @@ fn field(kind: Kind, key: &str, v: &Value) -> To {
         (Kind::Clouds, "height") => is("height", number(v)),
         (Kind::Clouds, "windSpeed") => is("wind_speed", number(v)),
         (Kind::Clouds, _) => meaningless(&["Textures", "texture", "exposure"]),
-        (Kind::Plane, _) => To::Unknown,
+        (Kind::Plane | Kind::Signal, _) => To::Unknown,
     }
 }
 
@@ -827,6 +849,19 @@ impl Translation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tile_of_the_second_format_only_gets_the_new_name() {
+        let place: Place = "16984-10641".parse().unwrap();
+        let list = |format: &str, fields: Value| {
+            let road = json!({"id": 1, "kind": "road", "pos": [0, 0, 0], "rot": null, "scale": null, "shape": null, "nodes": [], "fields": fields});
+            json!({"format": format, "tile": "16984-10641", "packs": {}, "objects": [road], "shapes": {}, "materials": {}, "files": {}, "loose": {}}).to_string()
+        };
+        let (new, left) = any(list(SECOND, json!({"one_way": true})).as_bytes(), place).unwrap();
+        assert_eq!(new.format, crate::tile::FORMAT);
+        assert!(left.unknown.is_empty() && new.objects[0].fields.contains_key("one_way"));
+        assert!(any(list(SECOND, json!({"signals": ["a"]})).as_bytes(), place).is_err());
+    }
+
     use super::*;
 
     fn object(class: &str, group: &str, name: &str, fields: Value) -> (Option<Thing>, Left) {

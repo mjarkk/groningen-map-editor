@@ -24,6 +24,7 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `hand_out.rs` the command `hand-out-ground`: gives the tiles their part of the ground that was one model in `base`. For a map from before `ground.rs`, or right after `store` and `send`.
     Also `take_ground` of the MCP tool `tiles`: what is still in `base` of a tile, taken out by who has it claimed
   - `lights.rs` where light comes from and where it goes: `spot_light` and `point_light` objects, that `overlay::lights` draws. Only a sign: the renderer lights nothing with them
+  - `signals.rs` the `signal` objects beside traffic lights: where one stops and on which road, and what does not fit between the two (`check`); `overlay::roads` draws them
   - `feedback.rs` what people think of places: it is on the server and in no tile, shows only from close by, and has filters for the MCP tool `feedback`. `ui/feedback.rs` reads
     and leaves it in the window
   - `library.rs` where the program keeps the map, the files of the tiles and the token

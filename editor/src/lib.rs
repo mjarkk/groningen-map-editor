@@ -30,6 +30,7 @@ pub mod remote;
 pub mod render;
 pub mod sandbox;
 pub mod session;
+pub mod signals;
 pub mod simplify;
 pub mod store;
 pub mod system;

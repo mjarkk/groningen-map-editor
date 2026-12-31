@@ -75,6 +75,7 @@ How to use it:
 
 - [ ] **A lamp took its light along.** They are two objects: look with `show: ["lights"]`.
 - [ ] **Lines lie on the road**, do not float or sink into it, and are where the aerial photo has them.
+- [ ] **A traffic light has its `signal` object**, with a stop point on the stop line, and `check` finds nothing between it and its road.
 - [ ] **Parking places fit the ground that you changed.** Their entries are in `parking.json`: look with `show: ["roads"]`.
 
 ## Borders with other tiles

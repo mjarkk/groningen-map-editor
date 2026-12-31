@@ -353,7 +353,7 @@ impl Known {
 /// The tile of an object that was never given one.
 pub fn place_of(o: &Object) -> Place {
     o.tile.unwrap_or_else(|| match o.kind {
-        Kind::Model | Kind::SpotLight | Kind::PointLight | Kind::Water => Place::At(Tile::at([o.pos[0], o.pos[1]])),
+        Kind::Model | Kind::SpotLight | Kind::PointLight | Kind::Water | Kind::Signal => Place::At(Tile::at([o.pos[0], o.pos[1]])),
         Kind::Road => {
             let first = o.nodes.first().map_or([o.pos[0], o.pos[1]], |n| [n[0], n[1]]);
             Place::At(Tile::at(first))
@@ -661,7 +661,7 @@ pub fn write(
 pub fn read(blobs: &Blobs, sha: &Sha, place: Place) -> Result<Manifest> {
     let bytes = blobs.unpacked(sha, LARGEST_LIST)?;
     let m = match shared::tile::format_of(&bytes).as_deref() {
-        Some(old::FORMAT) => old::tile(&bytes, place).map(|(m, _)| m),
+        Some(old::FORMAT | old::SECOND) => old::any(&bytes, place).map(|(m, _)| m),
         _ => Manifest::read(&bytes, place),
     };
     m.map_err(|e| anyhow!("tile {place}: {e}"))
@@ -1494,6 +1494,6 @@ mod tests {
         assert!(try_it(&|l| l["objects"][0]["kind"] = "model".into()).is_err(), "no field of the other format");
         assert!(try_it(&|l| l["plans"] = json!({})).is_err());
         assert!(try_it(&|l| l["tile"] = B.to_string().into()).is_err());
-        assert!(try_it(&|l| l["format"] = "groningen-tile-3".into()).is_err());
+        assert!(try_it(&|l| l["format"] = "groningen-tile-4".into()).is_err());
     }
 }

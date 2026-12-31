@@ -9,6 +9,7 @@ use rayon::prelude::*;
 
 use crate::geom::Caster;
 use crate::model::{Kind, Object, World};
+use crate::signals;
 
 pub struct Finding {
     /// Higher is worse.
@@ -138,6 +139,13 @@ pub fn area(
         });
     }
     out.extend(references(world, dir));
+    let signals = signals::faults(world).into_iter().filter(|f| world.objects.get(&f.0).is_some_and(|o| near(o) && fresh(o)));
+    out.extend(signals.map(|(object, text)| Finding {
+        weight: 3.0,
+        depth: 0.0,
+        text,
+        object,
+    }));
     out.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     out
 }

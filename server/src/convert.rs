@@ -73,7 +73,7 @@ fn look(packed: &[u8], place: Place) -> Result<Found, String> {
     if format_of(&list).is_some_and(|f| f == FORMAT) {
         return Ok(Found::Current);
     }
-    let (new, left) = old::tile(&list, place)?;
+    let (new, left) = old::any(&list, place)?;
     drop(list);
     if !left.unknown.is_empty() {
         let what = old::listed(&left.unknown);
