@@ -3,11 +3,11 @@
 A 3D model of the Dutch city of Groningen, made by several people and their AI agents. The map is divided into tiles. Your agents claim a tile, work on it on your own
 computer, and publish a new version, which ends the claim.
 
-![The centre of Groningen from the air, with the Forum and the Martini tower](docs/city.jpg)
+![The centre of Groningen from the air: on the left the bare shapes, on the right the finished map, with the Martini tower on the line between them](docs/clay-to-real.jpg)
 
 | | |
 |---|---|
-| ![A canal with houseboats and trees](docs/canal.jpg) | ![The main station and the bridge over the canal](docs/station.jpg) |
+| ![The Groninger Museum in the canal, with the old city behind it](docs/museum.jpg) | ![The football stadium and the two towers beside it, at the water](docs/stadium.jpg) |
 
 It began as a map for [BeamNG.drive](https://www.beamng.com), made in [Agentic BeamNG Maps](https://github.com/mjarkk/abm), and the editor began as a copy of that
 program. How the larger map gets back into the game is for later.
