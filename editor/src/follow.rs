@@ -1,5 +1,5 @@
-//! New versions of tiles that are here come by themselves, also while the program runs. A thread of its own does this: that of `online.rs` keeps
-//! the claims alive and must go on meanwhile. It sleeps until something about the tiles changed.
+//! New versions of tiles come by themselves, also while the program runs, and so do tiles that somebody made where nothing was. A thread of its
+//! own does this: that of `online.rs` keeps the claims alive and must go on meanwhile. It sleeps until something about the tiles changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
@@ -46,12 +46,16 @@ pub(crate) fn start(session: &Arc<Session>) -> Result<()> {
     Ok(())
 }
 
-/// Tiles of which others published a newer version than the one here. Those that were never here are left alone, and so are those in which this
-/// person works or has changes: there the agents decide.
+/// Tiles of which others published a newer version than the one here. Those in which this person works or has changes are left alone: there the
+/// agents decide. Those that were never here come once most of the map is: the first download is large and waits until somebody asks for it,
+/// also after a claim, which gets only a few tiles.
 pub fn newer(all: &Overview) -> BTreeMap<Place, u32> {
+    let made = all.tiles.values().filter(|t| t.version > 0);
+    let (here, there) = made.fold((0, 0), |(here, there), t| (here + usize::from(t.here.is_some()), there + 1));
+    let most = here * 2 >= there;
     let wanted = all.tiles.iter().filter(|(_, t)| {
         let mine = t.open || t.claim.as_ref().is_some_and(|c| all.is_mine(c));
-        t.here.is_some_and(|here| here < t.version) && !t.touched && !mine
+        t.here.map_or(most && t.version > 0, |here| here < t.version) && !t.touched && !mine
     });
     wanted.map(|(p, t)| (*p, t.version)).collect()
 }
@@ -212,13 +216,13 @@ mod tests {
     }
 
     #[test]
-    fn only_what_is_here_and_nobody_works_in_comes_by_itself() {
+    fn what_is_here_and_nobody_works_in_comes_by_itself() {
         let old = Shown { version: 3, here: Some(2), ..Default::default() };
         let tiles = [
             ("newer", old.clone(), true),
             ("newer, and somebody else goes on in it", Shown { claim: claim("kim"), ..old.clone() }, true),
             ("current", Shown { here: Some(3), ..old.clone() }, false),
-            ("never here", Shown { here: None, ..old.clone() }, false),
+            ("never here, nor anything else", Shown { here: None, ..old.clone() }, false),
             ("changed here", Shown { touched: true, ..old.clone() }, false),
             ("claimed, here or on another computer", Shown { claim: claim("sam"), ..old.clone() }, false),
             ("open", Shown { open: true, ..old.clone() }, false),
@@ -229,6 +233,26 @@ mod tests {
             let wanted = if comes { BTreeMap::from([(place(1), 3)]) } else { BTreeMap::new() };
             assert_eq!(newer(&all), wanted, "{what}");
         }
+    }
+
+    #[test]
+    fn tiles_that_were_never_here_come_once_most_of_the_map_is() {
+        let wanted = |here: u32, new: Shown| {
+            let mut tiles: BTreeMap<Place, Shown> =
+                (0..4).map(|x| (place(x), Shown { version: 1, here: (x < here).then_some(1), ..Default::default() })).collect();
+            tiles.insert(place(9), new);
+            newer(&Overview { me: "sam".into(), tiles, ..Default::default() })
+        };
+        let made = Shown { version: 2, ..Default::default() };
+        assert_eq!(wanted(4, made.clone()), [(place(9), 2)].into());
+        assert_eq!(wanted(3, made.clone()), [(place(3), 1), (place(9), 2)].into());
+        assert!(wanted(2, made.clone()).is_empty(), "a claim got a few, the first download still waits");
+        assert!(wanted(0, made.clone()).is_empty());
+
+        assert_eq!(wanted(4, Shown { claim: claim("kim"), ..made.clone() }), [(place(9), 2)].into());
+        assert!(wanted(4, Shown { claim: claim("sam"), ..made.clone() }).is_empty());
+        assert!(wanted(4, Shown { touched: true, ..made }).is_empty(), "work here in a tile that somebody else made first");
+        assert!(wanted(4, Shown { claim: claim("kim"), ..Default::default() }).is_empty(), "claimed, but nothing was made yet");
     }
 
     #[test]

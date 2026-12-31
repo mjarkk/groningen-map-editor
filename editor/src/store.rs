@@ -46,7 +46,7 @@ pub struct Settings {
     /// The folder on another computer that backups of this project go to.
     #[serde(default)]
     pub external_backup: Option<String>,
-    /// Tiles that are here get the new versions of others by themselves.
+    /// What others publish comes by itself, see `follow.rs`.
     #[serde(default = "yes")]
     pub new_versions: bool,
 }

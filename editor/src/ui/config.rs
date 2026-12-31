@@ -271,7 +271,10 @@ impl Editor {
         let by_itself = self.session.settings().is_none_or(|s| s.new_versions);
         let coming = if by_itself { crate::follow::newer(&all).len() } else { 0 };
         let (to_get, about) = match by_itself {
-            true => (there - current - coming, "New versions of these come by themselves. Claiming a tile also gets it, with the tiles around it"),
+            true => (
+                there - current - coming,
+                "New versions come by themselves, and once most tiles are here new tiles too. Claiming a tile also gets it, with the tiles around it",
+            ),
             false => (there - current, "Claiming a tile also gets it, with the tiles around it"),
         };
         let get = look
@@ -288,6 +291,19 @@ impl Editor {
                 None if to_get > 0 => d.child(self.fetch_button("fetch-all", format!("Fetch {to_get}")).small().outline()),
                 None => d,
             });
+        let refresh = (!all.me.is_empty()).then(|| {
+            let about = "Loads every tile again and repairs damaged files, for when something looks wrong. What you claimed or changed stays as it is";
+            look.row(false)
+                .child(v_flex().flex_1().min_w_0().child(div().text_sm().child("Refresh all tiles")).child(look.note(about)))
+                .child(
+                    Button::new("refresh-all")
+                        .small()
+                        .outline()
+                        .label("Refresh all")
+                        .disabled(self.busy() || all.problem.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.work(cx, |s| s.refresh_tiles()))),
+                )
+        });
         let show = |id: &'static str, i: usize, place: Place, cx: &mut Context<Self>| {
             Button::new((id, i))
                 .small()
@@ -350,7 +366,7 @@ impl Editor {
                 "Agents claim a tile, work in it and publish it. Here you see how that goes.",
             ))
             .child(v_flex().gap_1().child(state).child(look.note(present)))
-            .child(look.card().child(get))
+            .child(look.card().child(get).children(refresh))
             .children(left)
             .child(look.note("Claimed"))
             .child(look.card().children(no_claims).children(rows))
@@ -390,7 +406,7 @@ impl Editor {
             .card()
             .child(line(true, "Autosave", &format!("On this computer only; publishing is what the others get. {SAVE_KEYS} saves at once")).child(autosave))
             .child(
-                line(false, "Get new versions automatically", "Of tiles that are here, as soon as others publish them. Never where you claimed or changed something")
+                line(false, "Get new versions automatically", "As soon as others publish them; new tiles too, once most of the map is here. Never where you claimed or changed something")
                     .child(new_versions),
             )
             .child(

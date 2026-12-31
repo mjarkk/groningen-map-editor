@@ -510,8 +510,8 @@ struct TilesArgs {
     /// claim: get the only right to change these tiles, all or none, and their current version with that of the tiles around. A person has
     /// at most 10 at once. A claim ends an hour after your person's agents last used these tools: during long work without them, claim
     /// again now and then. When it ran out, what was changed is still here: claim again and go on.
-    /// fetch: get the current version of tiles; without `tiles` of the whole map, which is large the first time. Tiles that are here get new
-    /// versions by themselves, unless the person turned that off, so this is for the others.
+    /// fetch: get the current version of tiles; without `tiles` of the whole map, which is large the first time. New versions
+    /// come by themselves, and new tiles too once most of the map is here, unless the person turned that off: then this gets them.
     /// publish: make what is here the new version for everybody. Ends the claim, unless `keep`.
     /// release: end the claim without a new version.
     #[serde(rename = "do")]

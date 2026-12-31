@@ -225,10 +225,46 @@ impl Blobs {
         Ok(())
     }
 
+    /// Takes away the files that are not what their name says any more, so that they are fetched again. Gives how many.
+    pub fn drop_damaged(&self) -> Result<usize> {
+        let mut files = vec![];
+        for folder in fs::read_dir(&self.dir).into_iter().flatten() {
+            let folder = folder?.path();
+            if folder.is_dir() {
+                for file in fs::read_dir(folder)? {
+                    files.push(file?.path());
+                }
+            }
+        }
+        // Others are on their way in, or are not of this program.
+        files.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| Sha::new(n).is_some()));
+        let dropped = files.par_iter().map(|path| -> Result<usize> {
+            let is = hash_of(path).with_context(|| format!("cannot read {}", path.display()))?;
+            if path.file_name().is_some_and(|n| n == is.as_str()) {
+                return Ok(0);
+            }
+            fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()))?;
+            Ok(1)
+        });
+        dropped.try_reduce(|| 0, |a, b| Ok(a + b))
+    }
+
     fn unpacked(&self, sha: &Sha, most: u64) -> Result<Vec<u8>> {
         let file = fs::File::open(self.path(sha))
             .with_context(|| format!("the file {sha} is not here"))?;
         unpack(file, most)
+    }
+}
+
+/// A part at a time: many large files are looked at together.
+fn hash_of(path: &Path) -> std::io::Result<Sha> {
+    use std::io::Read;
+    let (mut file, mut hash, mut part) = (fs::File::open(path)?, Sha256::new(), vec![0; 1 << 18]);
+    loop {
+        match file.read(&mut part)? {
+            0 => return Ok(Sha::of_digest(&hash.finalize().into())),
+            n => hash.update(&part[..n]),
+        }
     }
 }
 
@@ -1283,6 +1319,21 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).ok();
         }
+    }
+
+    #[test]
+    fn only_damaged_files_are_dropped() {
+        let folder = Folder::new("damaged");
+        let blobs = folder.blobs();
+        assert_eq!(blobs.drop_damaged().unwrap(), 0, "nothing was fetched yet");
+        let [good, bad] = [b"good".as_slice(), b"soon bad"].map(|b| blobs.put(b).unwrap());
+        // As long as before, so that its size says nothing.
+        fs::write(blobs.path(&bad.sha256), b"now bad!").unwrap();
+        let coming = blobs.path(&good.sha256).with_file_name(".1-1.tmp");
+        fs::write(&coming, b"half").unwrap();
+        assert!(blobs.has(&bad));
+        assert_eq!(blobs.drop_damaged().unwrap(), 1);
+        assert!(blobs.has(&good) && !blobs.has(&bad) && coming.exists());
     }
 
     fn shape(name: &str, material: &str, x: f32, triangles: u32) -> Shape {

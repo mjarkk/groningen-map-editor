@@ -14,7 +14,8 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
   - `update.rs` looks for a newer release on GitHub and installs it
   - `checkout.rs` the working copy: which version of each tile is here; claim, fetch, publish, release
   - `online.rs` signing in, and what goes to and comes from the server while the program runs: who is here, where agents look, which claims last
-  - `follow.rs` gets new versions of tiles that are here, in a thread of its own and by the setting `new_versions`; never of tiles that were claimed or changed here
+  - `follow.rs` gets new versions of tiles, in a thread of its own and by the setting `new_versions`; tiles that were never here only once most of the map is, and never those that
+    were claimed or changed here
   - `parking.rs` the parking places in `city.sites.json`; `overlay::roads` draws them along with the roads
   - `ground.rs` flat grass that the program lays itself in empty tiles around those that were made, until this person claims them. It is in no tile and never goes to the server
   - `hand_out.rs` the command `hand-out-ground`: gives the tiles their part of the ground that was one model in `base`. For a map from before `ground.rs`, or right after `store` and `send`

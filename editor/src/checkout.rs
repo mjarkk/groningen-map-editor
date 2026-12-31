@@ -307,6 +307,24 @@ impl Checkout {
         })
     }
 
+    /// Puts all tiles in the map again, also those that are here in their current version, and gets files again that were damaged on this
+    /// computer. Leaves alone what this person claimed or changed. Gives how many were done, and how many left alone.
+    pub fn refresh(&mut self, hands: &Hands) -> Result<(usize, usize)> {
+        self.look(hands.world)?;
+        (hands.say)("Checking the files of the tiles".into());
+        self.blobs.drop_damaged()?;
+        let touched = hands.world.read().touched.clone();
+        let mine = |t: &TileState| touched.contains(&t.id) || t.claim.as_ref().is_some_and(|c| c.by == self.list.me);
+        let states: Vec<TileState> = self.seen.iter().flat_map(|s| s.tiles.clone()).collect();
+        // The files of all: what this person works on needs them too when it is published.
+        let mut arrived = Arrived::get(&self.server, &self.blobs, states, hands.downloads)?;
+        let all = arrived.states().count();
+        arrived.retain(|t| !mine(t));
+        let again = arrived.states().count();
+        self.put(arrived, hands)?;
+        Ok((again, all - again))
+    }
+
     fn load(&mut self, places: &BTreeSet<Place>, hands: &Hands) -> Result<()> {
         let states = self.states(places);
         let arrived = Arrived::get(&self.server, &self.blobs, states, hands.downloads)?;

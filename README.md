@@ -52,8 +52,9 @@ saves and restarts; nothing happens until you click. Config → Map shows the ve
 1. Whoever manages the map makes you a token on [the page of the server](https://groningen-map.unknownclouds.com). The editor asks for it when it starts.
 2. In the editor, Config → Connect agent has the command that connects Claude Code. Other programs that speak MCP over HTTP work too.
 3. Ask your agent for something. It claims the tiles it needs, gets them with the tiles around them, and works. You look along, and walk around yourself.
-4. When it is good, the agent publishes. Everybody else who has that tile gets the new version by itself, within half a minute and also while they work. Tiles that you claimed or
-   changed yourself are left alone. Config → Map turns this off; tiles that are not on your computer yet come with one button (Config → Tiles) or by your agents.
+4. When it is good, the agent publishes. Everybody else gets the new version by itself, within half a minute and also while they work. Tiles that you claimed or changed
+   yourself are left alone. Config → Map turns this off. The first time, the map comes with one button (Config → Tiles) or by your agents; once most of it is on your computer, new
+   tiles come by themselves too. When something looks wrong, *Refresh all* in Config → Tiles loads every tile again.
 
 - Claiming is done by agents only, with their tool `tiles`. The window and the page show the claims.
 - A person has at most 10 tiles at once. A claim ends after an hour in which none of their agents did anything. The work stays on your computer: claim the tile again and go on.

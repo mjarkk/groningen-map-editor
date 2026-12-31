@@ -475,6 +475,14 @@ impl Session {
         Ok(done)
     }
 
+    /// Loads all tiles again, for when something looks wrong. Work of this person stays.
+    pub fn refresh_tiles(&self) -> Result<()> {
+        let (done, left) = self.with_tiles(|c, hands| c.refresh(hands))?;
+        let kept = if left > 0 { format!("; left alone what you claimed or changed: {left}") } else { String::new() };
+        self.say(format!("Tiles refreshed: {done}{kept}"));
+        Ok(())
+    }
+
     pub fn publish(&self, tiles: &[Place], note: &str, keep: bool) -> Result<Outcome> {
         let done = self.with_tiles(|c, hands| c.publish(&tiles.iter().copied().collect(), note, keep, hands))?;
         let new: Vec<String> = done.done.iter().map(|(p, v)| format!("{p} version {v}")).collect();
