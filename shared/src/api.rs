@@ -6,7 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::grid::Place;
 
-pub const PROTOCOL: u32 = 1;
+/// Also another one when the format of the tiles changes: a program that does not know it stops here, instead of at the first tile.
+pub const PROTOCOL: u32 = 2;
 /// Of one file in the storage.
 pub const LARGEST_BLOB: u64 = 64 << 20;
 /// In one request for addresses.
@@ -129,6 +130,15 @@ pub struct TileState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub claim: Option<Claim>,
+    /// The version of which this one is a conversion to the current format: both have the same content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converted_from: Option<u32>,
+    /// It is in the format of before. Everybody can look at it, but nobody can claim or publish it until the server has converted it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconverted: bool,
+    /// Why the server cannot convert it. Only admins hear the reason itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// First and last column and row.
@@ -161,6 +171,9 @@ pub struct Version {
     pub note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<u32>,
+    /// As in [`TileState`]. Then `by`, `at` and `note` are those of that version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converted_from: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

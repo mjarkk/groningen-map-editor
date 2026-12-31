@@ -1,4 +1,4 @@
-//! The Config page: how agents connect, the tiles and who is at work in them, and saving and export.
+//! The Config page: how agents connect, the tiles and who is at work in them, and saving.
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
@@ -348,6 +348,13 @@ impl Editor {
             ))
             .text_color(danger)
         });
+        let locks = all.locks().into_iter().map(|(lock, tiles)| {
+            look.note(match tiles.len() {
+                1..=5 => format!("Tile {} {lock}.", crate::online::names(&tiles)),
+                n => format!("{n} tiles are locked. Each of them {lock}."),
+            })
+        });
+        let locks: Vec<_> = locks.collect();
         let mut latest: Vec<_> = all.tiles.iter().filter_map(|(p, t)| Some((t.at?, *p, t))).collect();
         latest.sort_by_key(|(at, p, _)| (std::cmp::Reverse(*at), *p));
         let mut published = vec![];
@@ -368,17 +375,17 @@ impl Editor {
             .child(v_flex().gap_1().child(state).child(look.note(present)))
             .child(look.card().child(get).children(refresh))
             .children(left)
+            .children(locks)
             .child(look.note("Claimed"))
             .child(look.card().children(no_claims).children(rows))
             .child(look.note("Published last"))
             .child(look.card().children(no_versions).children(published))
     }
 
-    /// Saving, and the BeamNG level.
+    /// Saving, new versions and updates.
     fn project_section(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
         let settings = self.session.settings();
         let minutes = settings.as_ref().map_or(5, |s| s.autosave_minutes);
-        let busy = self.busy();
         let choices = AUTOSAVE_CHOICES.map(|m| {
             let label = match m {
                 0 => "Off".into(),
@@ -410,21 +417,6 @@ impl Editor {
                     .child(new_versions),
             )
             .child(
-                line(false, "Export", "Write the BeamNG level to a folder").child(
-                    Button::new("export")
-                        .small()
-                        .outline()
-                        .disabled(busy)
-                        .label("Export level…")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let level = this.session.settings().map_or("level".into(), |s| s.level);
-                            this.pick_new(level, cx, |this, to, cx| {
-                                this.work(cx, move |s| s.export(&to, None, false).map(|_| ()))
-                            });
-                        })),
-                ),
-            )
-            .child(
                 look.row(false).child(
                     v_flex()
                         .flex_1()
@@ -435,7 +427,7 @@ impl Editor {
             );
         v_flex()
             .gap_4()
-            .child(look.heading("Map", "Saving on this computer, and the level for the game."))
+            .child(look.heading("Map", "Saving on this computer, and what comes by itself."))
             .child(card)
     }
 }

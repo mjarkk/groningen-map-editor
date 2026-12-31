@@ -19,15 +19,14 @@ use anyhow::{Result, anyhow, bail};
 use glam::{Mat4, Vec3};
 use parking_lot::{Condvar, Mutex, RwLock};
 
-use crate::model::World;
+use crate::model::{Kind, World};
 use card::{Card, Share};
-pub use card::{Memory, Role, game_runs};
+pub use card::{Memory, Role};
 use gpu::{Gpu, Turn};
 
-/// The user's screen height in the game; detail levels are picked as they would be there.
-const GAME_HEIGHT: f32 = 1440.0;
-/// The game's mesh quality "High".
-const GAME_DETAIL: f32 = 1.5;
+/// Detail levels are picked as on a screen this high, however small the picture is. `simplify.rs` makes them for the same height and quality.
+pub(crate) const SCREEN_HEIGHT: f32 = 1440.0;
+pub(crate) const MESH_QUALITY: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -60,14 +59,14 @@ impl Camera {
         }
     }
 
-    /// Where one who opens the map begins: at a spawn point.
+    /// Where one who opens the map begins: at a start.
     pub fn start(world: &World) -> Self {
-        let spawn = world
+        let start = world
             .objects
             .values()
-            .find(|o| &*o.class == "SpawnSphere")
+            .find(|o| o.kind == Kind::Start)
             .map(|o| o.position());
-        Self::looking_at(spawn.unwrap_or_default())
+        Self::looking_at(start.unwrap_or_default())
     }
 
     /// Right, up and forward.
@@ -135,7 +134,7 @@ impl Camera {
 pub enum Mode {
     /// Textures, sun and shadows.
     #[default]
-    Game,
+    Full,
     /// One grey for everything, to judge shape.
     Clay,
     /// What a car can hit: green the visible mesh, orange a simple hidden one. The rest is left out.
@@ -375,11 +374,6 @@ impl Painter {
         let Some(card) = &*card else { return Ok(()) };
         let now = card.memory();
         if self.share.allowed(now) < START {
-            if self.role == Role::Server && game_runs() {
-                bail!(
-                    "BeamNG runs, and has the graphics card to itself; pictures come back when it is closed"
-                );
-            }
             let now = now.map_or(String::new(), |m| m.to_string());
             let reserve = self.share.reserve() >> 20;
             bail!(
@@ -402,9 +396,6 @@ impl Painter {
     /// None when it stopped because of `hurry`.
     fn draw(&mut self, world: &Arc<RwLock<World>>, dir: &Path, task: &Task, hurry: &dyn Fn() -> bool) -> Result<Option<Picture>> {
         let begin = Instant::now();
-        if self.role == Role::Server && game_runs() {
-            self.stop();
-        }
         let _turn = loop {
             let turn = self.share.turn()?;
             match self.start() {
@@ -443,15 +434,12 @@ impl Painter {
 
     /// Between pictures.
     fn tidy(&mut self) {
-        let game = game_runs();
         let memory = self.memory();
         let short = memory.is_some_and(|m| m.free < self.share.reserve());
         let allowed = self.share.allowed(memory);
         let idle = self.drawn.elapsed();
         match (self.role, &mut self.gpu) {
-            (Role::Server, _) if game || short || idle > IDLE => self.stop(),
-            // Its last picture stays in the window.
-            (Role::Window, _) if game => self.stop(),
+            (Role::Server, _) if short || idle > IDLE => self.stop(),
             (_, Some(gpu)) => {
                 if let Some(m) = memory.filter(|m| m.ours > allowed) {
                     let other = m.ours.saturating_sub(gpu.loaded_bytes());
@@ -530,7 +518,7 @@ impl Renderer {
             camera: Camera::above(0.0, 0.0, 0.0, 100.0),
             width: 16,
             height: 16,
-            mode: Mode::Game,
+            mode: Mode::Full,
             marked: vec![],
             lines: vec![],
             flats: vec![],
@@ -637,7 +625,7 @@ mod tests {
             camera: Camera::above(0.0, 0.0, 0.0, 10.0),
             width: 16,
             height: 16,
-            mode: Mode::Game,
+            mode: Mode::Full,
             marked: vec![],
             lines: vec![],
             flats: vec![],

@@ -375,6 +375,11 @@ aside section + section {
   background: color-mix(in srgb, var(--tint) 22%, transparent);
 }
 
+.square.waiting {
+  --tint: var(--soft);
+  background: color-mix(in srgb, var(--tint) 22%, transparent);
+}
+
 /* The colour of a person, with the same contrast for each. */
 .person,
 .square.yours,

@@ -4,14 +4,17 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use server::app::{self, App};
-use server::config::{self, Config};
-use server::{api, db, tidy};
+use server::config::{self, Config, DATABASE};
+use server::storage::{Folder, Storage};
+use server::{api, convert, db, tidy};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const HELP: &str = "groningen-map-server                 serves the map
 groningen-map-server health          says whether the server on this computer works
 groningen-map-server backup <file>   copies the database to a new file, also while the server runs;
                                      with - instead of a name it goes to the standard output
+groningen-map-server check           reads all tiles and says what converting them to the current format
+                                     would do; changes nothing, also while a server of before runs
 
 All settings are in the environment, see server/README.md.";
 
@@ -26,6 +29,7 @@ async fn main() -> ExitCode {
         [] => serve().await,
         ["health"] => health().await,
         ["backup", file] => backup(file),
+        ["check"] => check().await,
         ["help" | "--help" | "-h"] => {
             println!("{HELP}");
             Ok(())
@@ -59,6 +63,7 @@ async fn serve() -> Result<(), String> {
     println!("listening on {listen}, reached at {url}");
     println!("files are in {}", app.storage.name());
     tokio::spawn(tidy::run(app.clone()));
+    tokio::spawn(convert::run(app.clone()));
 
     let (end, ended) = tokio::sync::watch::channel(false);
     let until = |mut ended: tokio::sync::watch::Receiver<bool>| async move {
@@ -114,4 +119,13 @@ fn backup(file: &str) -> Result<(), String> {
     db::backup(&database, Path::new(file))?;
     println!("copied the database to {file}");
     Ok(())
+}
+
+async fn check() -> Result<(), String> {
+    let config = Config::read(setting)?;
+    let storage = match config.r2 {
+        Some(s3) => Storage::R2(s3),
+        None => Storage::Folder(Folder::to_look(config.data.join("blobs"))),
+    };
+    convert::check(&config.data.join(DATABASE), &storage, app::clock()()).await
 }

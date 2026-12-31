@@ -8,7 +8,7 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::geom::Caster;
-use crate::model::{Object, World};
+use crate::model::{Kind, Object, World};
 
 pub struct Finding {
     /// Higher is worse.
@@ -45,7 +45,7 @@ pub fn area(
     let waters: Vec<&Arc<Object>> = world
         .objects
         .values()
-        .filter(|o| &*o.class == "WaterBlock")
+        .filter(|o| o.kind == Kind::Water)
         .collect();
     let judged: Vec<(&Arc<Object>, Finding)> = props
         .par_iter()
@@ -230,7 +230,7 @@ fn standing(world: &World, ground: &Caster, o: &Object) -> Option<Finding> {
     })
 }
 
-/// Follows an AI road with both wheel tracks.
+/// Follows a road with both wheel tracks.
 fn drive(ground: &Caster, o: &Object) -> Vec<(Finding, Vec3)> {
     let mut out: Vec<(Finding, Vec3)> = vec![];
     let mut last: [Option<f32>; 2] = [None; 2];
@@ -306,7 +306,7 @@ fn drive(ground: &Caster, o: &Object) -> Vec<(Finding, Vec3)> {
     out
 }
 
-/// Things that would be missing or pink in the game, over the whole map.
+/// Things that are missing, over the whole map.
 fn references(world: &World, dir: Option<&Path>) -> Vec<Finding> {
     let mut out = vec![];
     let mut lost: BTreeMap<String, (usize, u64)> = BTreeMap::new();
@@ -345,12 +345,11 @@ fn references(world: &World, dir: Option<&Path>) -> Vec<Finding> {
             .chain(&m.details)
             .flatten()
             {
-                if let Some(local) = world.local_path(t)
-                    && !dir.join("level").join(local).is_file()
+                if !dir.join("level").join(t).is_file()
                 {
                     let e = lost
                         .entry(format!(
-                            "texture {local} of material {} does not exist",
+                            "texture {t} of material {} does not exist",
                             m.name
                         ))
                         .or_insert((0, 0));

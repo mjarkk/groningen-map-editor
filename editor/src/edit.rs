@@ -7,15 +7,20 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use rayon::prelude::*;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use shared::tile::KEY_FIELD;
 
 use crate::build::{self, Cut};
 use crate::geom::{Caster, inside};
 use crate::labels;
 use crate::lights;
-use crate::model::{COLLISION_DETAIL, Draft, Object, Part, Shape, World, bounds, now};
+use crate::model::{COLLISION_DETAIL, Draft, Kind, Object, Part, Shape, World, bounds, now};
+
+fn kinds(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": ["string", "null"], "enum": Kind::ALL.map(Kind::as_str)})
+}
 
 /// Which objects. All conditions given must hold.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -31,8 +36,10 @@ pub struct Filter {
     pub polygon: Option<Vec<[f32; 2]>>,
     /// Part of the shape name, e.g. "lamp".
     pub shape: Option<String>,
-    /// Exact BeamNG class: TSStatic (models), DecalRoad (AI roads), WaterBlock, SpotLight, PointLight, SpawnSphere.
-    pub class: Option<String>,
+    /// `road` is a road of the traffic network, `start` where one who opens the map begins.
+    #[serde(default)]
+    #[schemars(schema_with = "kinds")]
+    pub kind: Option<Kind>,
     /// Part of the object's own name.
     pub name: Option<String>,
     /// Part of the scene tree folder, e.g. "sontplein_props".
@@ -45,7 +52,7 @@ pub struct Filter {
     pub by: Option<String>,
     /// Changed after this change number.
     pub since: Option<u64>,
-    /// True: only what `cut` leaves alone, which is models placed more than once, lights, water and AI roads. Together with
+    /// True: only what `cut` leaves alone, which is models placed more than once, lights, water and roads. Together with
     /// `polygon` this clears an area after a `cut` with `delete`, without touching merged pieces that reach outside.
     #[serde(default)]
     pub repeated: bool,
@@ -57,7 +64,7 @@ impl Filter {
             && self.near.is_none()
             && self.polygon.is_none()
             && self.shape.is_none()
-            && self.class.is_none()
+            && self.kind.is_none()
             && self.name.is_none()
             && self.group.is_none()
             && self.label.is_none()
@@ -91,7 +98,7 @@ impl Filter {
                     None => [o.pos[0] as f32, o.pos[1] as f32],
                 }
             };
-            self.class.as_ref().is_none_or(|c| c == &*o.class)
+            self.kind.is_none_or(|k| k == o.kind)
                 && self.by.as_ref().is_none_or(|b| b == &*o.by)
                 && self.since.is_none_or(|s| o.rev > s)
                 && (!self.repeated || o.shape.as_ref().is_none_or(|s| uses[s] > 1))
@@ -168,8 +175,10 @@ pub struct Op {
     pub expect: Option<usize>,
     /// Shape name, as `find` or `shape` gives it.
     pub shape: Option<String>,
-    /// BeamNG class for `add`; default TSStatic, or DecalRoad when `nodes` is given.
-    pub class: Option<String>,
+    /// For `add`; default model, or road when `nodes` is given.
+    #[serde(default)]
+    #[schemars(schema_with = "kinds")]
+    pub kind: Option<Kind>,
     /// [x, y, z] in metres.
     pub pos: Option<[f64; 3]>,
     /// Shift by [x, y, z].
@@ -179,20 +188,19 @@ pub struct Op {
     pub on_ground: bool,
     /// Degrees counter-clockwise from above. Removes any tilt.
     pub yaw: Option<f64>,
-    /// The direction in which a SpotLight shines, [x, y, z]: [0, 0, -1] is straight down, which a new one does by itself. How wide it
-    /// shines and how far are `fields`: outerAngle and innerAngle (the brightest part) in degrees from edge to edge, range in metres.
+    /// The direction in which a spot_light shines, [x, y, z]: [0, 0, -1] is straight down, which a new one does by itself. How wide it
+    /// shines and how far are `fields`: outer_angle and inner_angle (the brightest part) in degrees from edge to edge, range in metres.
     pub aim: Option<[f64; 3]>,
     /// Turn by this many degrees, keeping a tilt.
     pub turn: Option<f64>,
     /// [x, y, z] factors.
     pub scale: Option<[f64; 3]>,
     pub name: Option<String>,
-    /// Scene tree folder; new objects get the folder of others with the same shape. A name alone becomes
-    /// `main/MissionGroup/generated/<name>`: the game loads nothing outside `main/MissionGroup`.
+    /// Scene tree folder, e.g. `sontplein_props`; new objects get the folder of others with the same shape.
     pub group: Option<String>,
     /// Centre line of a road: [[x, y, z, width], ...].
     pub nodes: Option<Vec<[f64; 4]>>,
-    /// Other BeamNG fields to set, e.g. {"collisionType": "None"} or {"lanesLeft": 1}; null removes a field.
+    /// Other fields to set, e.g. {"collision": "none"} or {"lanes_left": 1}; null removes a field. A wrong one gets the list of those there are.
     pub fields: Option<Map<String, Value>>,
 }
 
@@ -217,34 +225,26 @@ fn times(a: [f64; 9], z_degrees: f64) -> [f64; 9] {
 }
 
 fn new_object(world: &World, op: &Op) -> Result<Object> {
-    let class = op.class.clone().unwrap_or_else(|| {
-        if op.nodes.is_some() {
-            "DecalRoad".into()
-        } else {
-            "TSStatic".into()
-        }
-    });
-    if class == "TSStatic" && op.shape.is_none() {
+    let kind = op.kind.unwrap_or(if op.nodes.is_some() { Kind::Road } else { Kind::Model });
+    if kind == Kind::Model && op.shape.is_none() {
         bail!("a model needs a `shape`");
     }
     // Same collision and folder as the copies that are already there.
     let like = world.objects.values().find(|o| match &op.shape {
         Some(s) => o.shape.as_deref() == Some(s),
-        None => *o.class == *class,
+        None => o.kind == kind,
     });
     let mut fields = like.map(|o| o.fields()).unwrap_or_default();
-    for own in ["persistentId", "signalInstance", "_no_position"] {
+    for own in [KEY_FIELD, "signal"] {
         fields.remove(own);
     }
-    if class == "TSStatic" && like.is_none() {
-        fields.insert("collisionType".into(), "Visible Mesh Final".into());
-        fields.insert("decalType".into(), "None".into());
-        fields.insert("useInstanceRenderData".into(), true.into());
+    if kind == Kind::Model && like.is_none() {
+        fields.insert("collision".into(), "mesh".into());
     }
-    if class == "DecalRoad" && like.is_none() {
+    if kind == Kind::Road && like.is_none() {
         fields = serde_json::from_str(crate::assemble::ROAD)?;
     }
-    if class == lights::SPOT && like.is_none() {
+    if kind == Kind::SpotLight && like.is_none() {
         fields = serde_json::from_str(lights::LAMP)?;
     }
     let pos = match (op.pos, op.nodes.as_ref().and_then(|n| n.first())) {
@@ -254,11 +254,9 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     };
     Ok(Object {
         id: 0,
-        rot: (class == lights::SPOT).then_some(lights::DOWN),
-        class: class.into(),
-        group: like.map_or("main/MissionGroup/generated/agents".into(), |o| {
-            o.group.clone()
-        }),
+        rot: (kind == Kind::SpotLight).then_some(lights::DOWN),
+        kind,
+        group: like.map_or("agents".into(), |o| o.group.clone()),
         name: String::new(),
         pos,
         scale: None,
@@ -273,26 +271,16 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     })
 }
 
-/// The game loads only what lies below `main/MissionGroup`; a shorter name gets the rest of the path.
 fn folder(group: &str) -> Result<String> {
-    const TOP: &str = "main/MissionGroup";
     let g = group.trim_matches('/');
     let wrong = |p: &str| {
         let odd = |c: char| c.is_control() || c == '\\' || c == ':';
         p.is_empty() || p == "." || p == ".." || p.len() > 100 || p.contains(odd)
     };
     if g.split('/').any(wrong) || g.split('/').count() > 10 {
-        bail!("{group:?} is no folder of the scene tree; give a name, or {TOP}/generated/<name>");
+        bail!("{group:?} is no folder of the scene tree; give a name, or names with `/` between them");
     }
-    let below = g.strip_prefix("main/").unwrap_or(g);
-    Ok(match below.split('/').next() {
-        Some("MissionGroup") => format!("main/{below}"),
-        _ if below != g || g == "main" => {
-            bail!("the game does not load {g}; use {TOP}/generated/<name>")
-        }
-        Some("generated" | "manual") => format!("{TOP}/{g}"),
-        _ => format!("{TOP}/generated/{g}"),
-    })
+    Ok(g.to_owned())
 }
 
 fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
@@ -316,8 +304,8 @@ fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
         o.set_yaw(y);
     }
     if let Some(to) = op.aim {
-        if *o.class != *lights::SPOT {
-            bail!("only a SpotLight takes `aim`: a PointLight shines all around, and other things turn with `yaw`");
+        if o.kind != Kind::SpotLight {
+            bail!("only a spot_light takes `aim`: a point_light shines all around, and other things turn with `yaw`");
         }
         if op.yaw.is_some() {
             bail!("give `aim` or `yaw`, not both");
@@ -352,15 +340,7 @@ fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
     if let Some(f) = &op.fields {
         let mut all = o.fields();
         for (k, v) in f {
-            let own = [
-                "position",
-                "rotationMatrix",
-                "scale",
-                "shapeName",
-                "class",
-                "name",
-                "nodes",
-            ];
+            let own = ["pos", "yaw", "scale", "shape", "kind", "name", "nodes"];
             if own.contains(&k.as_str()) {
                 bail!("set {k} with its own parameter, not through `fields`");
             }
@@ -490,7 +470,7 @@ fn change(
                         };
                         let mut o = o.clone();
                         let mut f = o.fields();
-                        f.remove("persistentId");
+                        f.remove(KEY_FIELD);
                         o.extra = serde_json::to_string(&f)?;
                         o.id = world.new_id();
                         added.push(o.id);
@@ -554,7 +534,7 @@ fn change(
 /// One line per object.
 pub fn describe(world: &World, o: &Object) -> String {
     let (c, r) = world.sphere(o);
-    let mut s = format!("{} {}", o.id, o.shape.as_deref().unwrap_or(&o.class));
+    let mut s = format!("{} {}", o.id, o.shape.as_deref().unwrap_or(o.kind.as_str()));
     if !o.name.is_empty() {
         s += &format!(" \"{}\"", o.name);
     }
@@ -972,7 +952,7 @@ impl CutPlan {
             if !self.delete {
                 let mut own = (*o).clone();
                 let mut f = own.fields();
-                f.remove("persistentId");
+                f.remove(KEY_FIELD);
                 own.extra = serde_json::to_string(&f).unwrap_or(own.extra);
                 own.name = String::new();
                 own.shape = Some(key.clone());
@@ -1021,10 +1001,7 @@ mod tests {
     use serde_json::json;
 
     fn world() -> World {
-        let mut w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
+        let mut w = World::default();
         let shape = |n: &str, s: &str| {
             let made = run_script(n.into(), s, &json!({}), Vec3::ZERO, None, &|_| true).unwrap();
             (Arc::from(n), Some(made))
@@ -1076,9 +1053,9 @@ mod tests {
         let mut w = world();
         let add = |w: &mut World, v: Value| edit(w, "a", "", &[op(v)]).map(|e| e.added.first().copied());
         let beam = |w: &World, id: u64| lights::of(&w.objects[&id]).unwrap().beam.unwrap();
-        let lamp = add(&mut w, json!({"do": "add", "class": "SpotLight", "pos": [3, 3, 9]})).unwrap().unwrap();
+        let lamp = add(&mut w, json!({"do": "add", "kind": "spot_light", "pos": [3, 3, 9]})).unwrap().unwrap();
         assert_eq!((beam(&w, lamp).to, beam(&w, lamp).outer), (Vec3::NEG_Z, 130.0));
-        let to_wall = json!({"do": "set", "which": {"ids": [lamp]}, "aim": [2, 0, 0], "fields": {"outerAngle": 40}});
+        let to_wall = json!({"do": "set", "which": {"ids": [lamp]}, "aim": [2, 0, 0], "fields": {"outer_angle": 40}});
         add(&mut w, to_wall).unwrap();
         assert!(beam(&w, lamp).to.distance(Vec3::X) < 1e-6);
         assert!(describe(&w, &w.objects[&lamp]).contains("shines towards [1, 0, 0], 40 degrees wide, 24 m far"));
@@ -1103,26 +1080,16 @@ mod tests {
     }
 
     #[test]
-    fn a_group_always_lies_where_the_game_loads_it() {
+    fn a_group_is_a_path_of_names() {
         let mut w = world();
         let mut put = |group: &str| {
             let add = json!({"do": "add", "shape": "post", "pos": [3, 3, 5], "group": group});
             let e = edit(&mut w, "a", "", &[op(add)])?;
             anyhow::Ok(w.objects[&e.added[0]].group.to_string())
         };
-        let full = "main/MissionGroup/generated/sills";
-        for g in [
-            "sills",
-            "/sills/",
-            "generated/sills",
-            "MissionGroup/generated/sills",
-            full,
-        ] {
-            assert_eq!(put(g).unwrap(), full, "{g}");
-        }
-        assert_eq!(put("a/b").unwrap(), "main/MissionGroup/generated/a/b");
-        assert_eq!(put("main/MissionGroup").unwrap(), "main/MissionGroup");
-        for g in ["", "/", "main", "main/sills", "a//b", "../sills"] {
+        assert_eq!(put("/sills/").unwrap(), "sills");
+        assert_eq!(put("a/b").unwrap(), "a/b");
+        for g in ["", "/", "a//b", "../sills"] {
             assert!(put(g).is_err(), "{g}");
         }
     }

@@ -1,7 +1,7 @@
 //! Bringing finished meshes and placements from a file into the open project; the format is described in docs/build-file.md.
 //!
-//! The work goes as in [`crate::merge`]: [`read`] and [`Scene::shapes`] know nothing of the project, [`plan`] compares with a
-//! frozen copy of the world, and only the commit needs the world itself.
+//! [`read`] and [`Scene::shapes`] take long and know nothing of the project, [`plan`] compares with a frozen copy of the world, and only
+//! [`ScenePlan::commit`] needs the world itself, for as long as it takes to put the lists in.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -15,19 +15,22 @@ use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use shared::old::{self, Translation};
+use shared::tile::{Fields, KEY_FIELD, check_material, check_object};
 
 use crate::build::{Mesh as Triangles, Triangle};
 use crate::edit::{CutArea, Keep, Op, Taken, edit_but, plan_cut};
-use crate::files::{Edited, LevelFile};
-use crate::level::persistent_id;
-use crate::merge::{Plan, same_file};
+use crate::files::{Edited, MapFile};
 use crate::model::{
-    COLLISION_DETAIL, Draft, Material, Object, Shape, Vertex, World, bounds, pack_normal,
+    COLLISION_DETAIL, Draft, Kind, Material, Object, Shape, Vertex, World, bounds, key_of, pack_normal,
 };
 use crate::simplify::{detail_at, seen_until, simplify, thickness};
 use crate::store::Scratch;
+use crate::tile::place_of;
 
-const FORMAT: &str = "agentic-build-1";
+const FORMAT: &str = "groningen-build-2";
+/// The same with the names of `shared::old`.
+const BEFORE: &str = "agentic-build-1";
 /// Squares that merged pieces are cut into: name behind the piece and side in metres, largest first.
 const SQUARES: [(&str, f32); 4] = [
     ("_wide", 1024.0),
@@ -36,7 +39,7 @@ const SQUARES: [(&str, f32); 4] = [
     ("", 128.0),
 ];
 /// With more triangles of one material than this, a square is divided in four: a smaller piece is left out of the picture
-/// more often, but takes a material slot of its own.
+/// more often, but is one more thing to draw.
 const FULL_SQUARE: usize = 24_000;
 /// From these distances on a piece has a simpler version, that lies at most so many metres beside the fine one.
 const FAR: [(f32, f32); 2] = [(200.0, 0.02), (500.0, 0.1)];
@@ -136,6 +139,8 @@ enum Hits {
 #[serde(deny_unknown_fields)]
 struct Placement {
     shape: Option<String>,
+    kind: Option<Kind>,
+    /// Only in files of before.
     class: Option<String>,
     name: Option<String>,
     pos: [f64; 3],
@@ -280,10 +285,12 @@ fn good_path(s: &str) -> bool {
 
 pub fn read(path: &Path) -> Result<Scene> {
     let text = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let file: File =
+    let mut file: File =
         serde_json::from_slice(&text).with_context(|| format!("in {}", path.display()))?;
-    if file.format != FORMAT {
-        bail!("this file has format {}, not {FORMAT}", file.format);
+    match &*file.format {
+        FORMAT => {}
+        BEFORE => file.translate()?,
+        other => bail!("this file has format {other}, not {FORMAT}"),
     }
     let data = match &file.data {
         Some(d) => {
@@ -297,6 +304,44 @@ pub fn read(path: &Path) -> Result<Scene> {
     let scene = Scene { file, data };
     scene.check()?;
     Ok(scene)
+}
+
+impl File {
+    /// Of the names of before into those of now.
+    fn translate(&mut self) -> Result<()> {
+        let mut wrong = Mistakes::default();
+        let mut to = Translation::of_any_level();
+        let mut new = |class: &str, fields: &mut Fields| {
+            let thing = to.object(class, "", "", std::mem::take(fields))?;
+            *fields = thing.fields;
+            Some(thing.kind)
+        };
+        let models = self.shapes.values_mut().flat_map(|s| &mut s.levels).flat_map(|l| &mut l.parts);
+        for m in self.meshes.iter_mut().chain(models) {
+            new(old::MODEL, &mut m.fields);
+        }
+        for r in &mut self.roads {
+            new(old::ROAD, &mut r.fields);
+        }
+        for (i, o) in self.objects.iter_mut().enumerate() {
+            if o.fields.values().any(Value::is_null) {
+                wrong.add(format!("object {i}: a field that is null has a meaning only in format {FORMAT}"));
+            }
+            if o.kind.is_some() {
+                wrong.add(format!("object {i}: `kind`, which is `class` in this format; or say that the format is {FORMAT}"));
+            }
+            let class = o.class.take();
+            let kind = new(class.as_deref().unwrap_or(old::MODEL), &mut o.fields);
+            o.kind = kind.filter(|_| class.is_some());
+        }
+        for m in self.materials.values_mut() {
+            *m = to.material(m).into();
+        }
+        if !to.left.unknown.is_empty() {
+            wrong.add(format!("not known: {}", old::listed(&to.left.unknown)));
+        }
+        wrong.check()
+    }
 }
 
 impl Scene {
@@ -366,7 +411,7 @@ impl Scene {
         for (name, s) in &f.shapes {
             if !good_path(name) || !name.ends_with(".dae") {
                 wrong.add(format!(
-                    "shape {name}: a path in the level that ends in .dae"
+                    "shape {name}: a path in the map that ends in .dae"
                 ));
             }
             if s.levels.is_empty() || s.levels.iter().any(|l| l.parts.is_empty()) {
@@ -403,16 +448,13 @@ impl Scene {
             wrong.add(format!("group {g:?}: only letters, digits and _"));
         }
         for (i, o) in f.objects.iter().enumerate() {
-            let own = [
-                "position",
-                "rotationMatrix",
-                "scale",
-                "shapeName",
-                "class",
-                "name",
-            ];
-            if o.shape.is_none() == o.class.is_none() {
-                wrong.add(format!("object {i}: give either `shape` or `class`"));
+            if let Some(class) = &o.class {
+                wrong.add(format!("object {i}: class {class:?}, which is `kind` in this format"));
+            } else if o.shape.is_none() == o.kind.is_none() {
+                wrong.add(format!("object {i}: give either `shape` or `kind`"));
+            }
+            if o.kind == Some(Kind::Model) {
+                wrong.add(format!("object {i}: a model is placed with `shape`"));
             }
             let numbers = o.pos.iter().chain(o.rot.iter().flatten());
             if numbers
@@ -424,11 +466,6 @@ impl Scene {
             }
             if o.rot.is_some_and(|r| !is_turn(&r)) {
                 wrong.add(format!("object {i}: `rot` is not a pure turn"));
-            }
-            if let Some(k) = own.iter().find(|k| o.fields.contains_key(**k)) {
-                wrong.add(format!(
-                    "object {i}: {k} has its own place, not in `fields`"
-                ));
             }
         }
         for (i, r) in f.roads.iter().enumerate() {
@@ -528,7 +565,7 @@ impl Scene {
         })
     }
 
-    /// Gives every triangle to a square: large ones where a material has few triangles, so that it takes few slots.
+    /// Gives every triangle to a square: large ones where a material has few triangles, so that there are few things to draw.
     fn pieces(&self) -> Result<(BTreeMap<PieceKey, Vec<Share>>, usize)> {
         type Bundle = (String, String, bool, Option<u32>, String);
         let meshes: Vec<(usize, &Mesh, Arrays)> = self
@@ -708,7 +745,7 @@ impl Scene {
         stem += &key.reach.map_or(String::new(), |r| format!("_r{r}"));
         stem += &own(
             !key.fields.is_empty(),
-            format!("_f{}", &persistent_id(&key.fields)[..6]),
+            format!("_f{}", &key_of(&key.fields)[..6]),
         );
         let [i, j] = key.square;
         let name = format!(
@@ -724,7 +761,7 @@ impl Scene {
             group: key.group,
             fields: key.fields,
         };
-        Ok((piece, mesh.into_shape(name, None, None)))
+        Ok((piece, mesh.into_shape(name, None)))
     }
 
     /// Looked at in [`read`] already.
@@ -772,7 +809,7 @@ impl Scene {
         if !hull.is_empty() {
             mesh.triangles.insert((COLLISION_DETAIL, material), hull);
         }
-        Ok(mesh.into_shape(name.into(), None, None))
+        Ok(mesh.into_shape(name.into(), None))
     }
 }
 
@@ -906,10 +943,9 @@ pub struct Assembled {
     pub groups: BTreeMap<String, [usize; 3]>,
     pub heaviest: Vec<(String, usize)>,
     pub empty: usize,
-    pub slots: [usize; 2],
     pub cleared: Option<Cleared>,
-    /// Changed files of the level.
-    pub level_files: Vec<String>,
+    /// Changed files of the map.
+    pub map_files: Vec<String>,
     pub min: Vec3,
     pub max: Vec3,
 }
@@ -932,7 +968,7 @@ pub struct Lost {
     /// Which call of which file.
     pub call: String,
     pub id: u64,
-    /// Shape or class.
+    /// Shape or kind.
     pub what: String,
     pub by: Arc<str>,
     pub why: Arc<str>,
@@ -959,18 +995,18 @@ pub struct ScenePlan {
     shapes: Vec<(Arc<str>, Option<u64>)>,
     new_materials: Vec<String>,
     /// As they were, of those in the draft.
-    files: Vec<(Arc<str>, Option<Arc<LevelFile>>)>,
+    files: Vec<(Arc<str>, Option<Arc<MapFile>>)>,
     report: Assembled,
 }
 
 impl ScenePlan {
-    /// Puts changed files of the level in the same change.
+    /// Puts changed files of the map in the same change.
     pub fn with_files(mut self, world: &World, edited: &Edited) -> Result<Self> {
         self.draft.files = edited.changes(&world.files)?;
         for (name, _) in &self.draft.files {
             self.files
                 .push((name.clone(), world.files.get(name).cloned()));
-            self.report.level_files.push(name.to_string());
+            self.report.map_files.push(name.to_string());
         }
         Ok(self)
     }
@@ -1046,7 +1082,6 @@ impl Clearing {
         let mut plan = plan(&trial)?;
         trial.commit("", "", std::mem::take(&mut plan.draft));
         plan.report.cleared = Some(room);
-        plan.report.slots[0] = world.slots();
 
         let mut watched: BTreeMap<u64, Arc<Object>> = BTreeMap::new();
         for o in plan.objects.iter().filter_map(|o| world.objects.get(&o.id)) {
@@ -1079,7 +1114,7 @@ impl Cleared {
         let lost = |world: &World, o: &Object, parts| Lost {
             call: call.to_owned(),
             id: o.id,
-            what: o.shape.as_deref().unwrap_or(&o.class).to_owned(),
+            what: o.shape.as_deref().unwrap_or(o.kind.as_str()).to_owned(),
             by: o.by.clone(),
             why: o.why.clone(),
             at: world.sphere(o).0.into(),
@@ -1149,7 +1184,7 @@ fn usual_fields(world: &World, shapes: &HashSet<&str>) -> HashMap<String, Map<St
             continue;
         };
         let mut f = o.fields();
-        for own in ["persistentId", "signalInstance", "_no_position", "__parent"] {
+        for own in [KEY_FIELD, "signal"] {
             f.remove(own);
         }
         let text = Value::Object(f).to_string();
@@ -1166,31 +1201,16 @@ fn usual_fields(world: &World, shapes: &HashSet<&str>) -> HashMap<String, Map<St
 }
 
 fn hit_by(fields: &mut Map<String, Value>, hits: Hits) {
-    let (collision, decals) = match hits {
-        Hits::Mesh => ("Visible Mesh Final", "Visible Mesh Final"),
-        Hits::Simple => ("Collision Mesh", "None"),
-        Hits::None => ("None", "None"),
+    let collision = match hits {
+        Hits::Mesh => "mesh",
+        Hits::Simple => "simple",
+        Hits::None => "none",
     };
-    fields.insert("collisionType".into(), collision.into());
-    fields.insert("decalType".into(), decals.into());
-}
-
-/// `/levels/<any>/a` -> `/levels/<level>/a`, everywhere in a material.
-fn to_level(v: &mut Value, level: &str) {
-    match v {
-        Value::String(s) => {
-            if let Some((_, rest)) = s.strip_prefix("/levels/").and_then(|r| r.split_once('/')) {
-                *s = format!("/levels/{level}/{rest}");
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|v| to_level(v, level)),
-        Value::Object(o) => o.values_mut().for_each(|v| to_level(v, level)),
-        _ => {}
-    }
+    fields.insert("collision".into(), collision.into());
 }
 
 fn same_place(a: &Object, b: &Object) -> bool {
-    a.class == b.class
+    a.kind == b.kind
         && a.group == b.group
         && a.name == b.name
         && a.pos == b.pos
@@ -1220,13 +1240,13 @@ pub fn plan(
     };
     let objects = objects(world, scene, made, &mut wrong)?;
 
-    // What an earlier build put in the same groups, by persistentId.
+    // What an earlier build put in the same groups, by key.
     let groups: HashSet<Arc<str>> = objects.iter().map(|(_, o)| o.group.clone()).collect();
     let mut earlier: HashMap<String, Arc<Object>> = HashMap::new();
     let mut kept: HashSet<String> = HashSet::new();
     let mut kept_shapes: HashSet<&Arc<str>> = HashSet::new();
     for o in world.objects.values().filter(|o| groups.contains(&o.group)) {
-        let id = match o.field("persistentId") {
+        let id = match o.field(KEY_FIELD) {
             Some(Value::String(id)) => id,
             _ => format!("object {}", o.id),
         };
@@ -1234,7 +1254,7 @@ pub fn plan(
         let own = o.shape.as_ref().filter(|s| made.shapes.contains_key(*s));
         let scripted = own.is_some() && world.shape_of(o).is_some_and(|s| s.script.is_some());
         if !replace && (*o.why != *why || scripted) {
-            let what = o.shape.as_deref().unwrap_or(&o.class);
+            let what = o.shape.as_deref().unwrap_or(o.kind.as_str());
             report
                 .kept
                 .push(format!("{} {what} ({}: {})", o.id, o.by, o.why));
@@ -1277,7 +1297,7 @@ pub fn plan(
             }
             None => {
                 next += 1;
-                *report.added.entry(o.class.to_string()).or_default() += 1;
+                *report.added.entry(o.kind.to_string()).or_default() += 1;
                 draft.objects.push((next, Some(o.clone())));
             }
         }
@@ -1304,15 +1324,12 @@ pub fn plan(
             now_used.insert(s.clone());
         }
     }
-    let mut slots: HashMap<Arc<str>, usize> = HashMap::new();
     let mut shapes = vec![];
     let mut order: Vec<&Arc<str>> = made.shapes.keys().collect();
     order.sort_unstable();
     for name in order {
         let new = &made.shapes[name];
-        slots.insert(name.clone(), new.materials().len());
         if kept_shapes.contains(name) {
-            slots.remove(name);
             continue;
         }
         match world.shapes.get(name) {
@@ -1346,13 +1363,6 @@ pub fn plan(
             shapes.push((name.clone(), world.shapes.get(name).map(|s| s.hash)));
         }
     }
-    report.slots = [world.slots(), 0];
-    for name in &now_used {
-        report.slots[1] += slots.get(name).copied().unwrap_or_else(|| {
-            let shape = world.shapes.get(name);
-            shape.map_or(0, |s| s.materials().len())
-        });
-    }
 
     for p in &made.pieces {
         let g = report.groups.entry(p.group.clone()).or_default();
@@ -1373,11 +1383,13 @@ pub fn plan(
             report.known_materials += 1;
             continue;
         }
-        let mut m = m.clone();
-        to_level(&mut m, &world.level);
-        match Material::parse(name, &m) {
+        let fields = m.as_object().cloned().unwrap_or_default();
+        match Material::parse(name, m) {
             Ok(m) => draft.materials.push((name.as_str().into(), Some(m))),
             Err(e) => wrong.add(format!("material {name}: {e:#}")),
+        }
+        if let Err(e) = check_material(name, &fields) {
+            wrong.add(e);
         }
         new_materials.push(name.clone());
     }
@@ -1415,7 +1427,7 @@ fn reason(name: &str) -> String {
     format!("build of {name}")
 }
 
-/// All objects of the scene with their persistentIds, which are the same in every build of it.
+/// All objects of the scene with their keys, which are the same in every build of it.
 fn objects(
     world: &World,
     scene: &Scene,
@@ -1428,15 +1440,15 @@ fn objects(
         let key = format!("build/{}/{group}/{what}", f.name);
         let nth = seen.entry(key.clone()).or_default();
         *nth += 1;
-        persistent_id(&format!("{key}/{nth}"))
+        key_of(&format!("{key}/{nth}"))
     };
     let object =
-        |class: &str, group: &str, pos: [f64; 3], id: &str, mut fields: Map<String, Value>| {
-            fields.insert("persistentId".into(), id.into());
+        |kind: Kind, group: &str, pos: [f64; 3], id: &str, mut fields: Map<String, Value>| {
+            fields.insert(KEY_FIELD.into(), id.into());
             Object {
                 id: 0,
-                class: class.into(),
-                group: format!("main/MissionGroup/generated/{}_{group}", f.name).into(),
+                kind,
+                group: format!("{}_{group}", f.name).into(),
                 name: String::new(),
                 pos,
                 rot: None,
@@ -1453,7 +1465,6 @@ fn objects(
         };
     let model = || {
         let mut m = Map::new();
-        m.insert("useInstanceRenderData".into(), true.into());
         hit_by(&mut m, Hits::Mesh);
         m
     };
@@ -1468,7 +1479,7 @@ fn objects(
         }
         let id = identify(&p.group, &p.shape);
         let pos = p.origin.as_dvec3().to_array();
-        let mut o = object("TSStatic", &p.group, pos, &id, fields);
+        let mut o = object(Kind::Model, &p.group, pos, &id, fields);
         o.shape = Some(p.shape.clone());
         out.push((id, o));
     }
@@ -1480,7 +1491,8 @@ fn objects(
     let usual = usual_fields(world, &wanted);
     for (i, p) in f.objects.iter().enumerate() {
         let group = p.group.as_deref().unwrap_or("props");
-        let what = p.shape.as_deref().or(p.class.as_deref()).unwrap_or("");
+        // As earlier builds called it, so that this one finds what they made.
+        let what = p.shape.as_deref().or(p.kind.map(old::class_of)).unwrap_or("");
         let mut fields = match &p.shape {
             Some(s) => usual.get(s).cloned().unwrap_or_else(|| {
                 let mut m = model();
@@ -1511,8 +1523,8 @@ fn objects(
             None => format!("{what}/{:.2}/{:.2}/{:.2}", p.pos[0], p.pos[1], p.pos[2]),
         };
         let id = identify(group, &key);
-        let class = p.class.as_deref().unwrap_or("TSStatic");
-        let mut o = object(class, group, p.pos, &id, fields);
+        let kind = p.kind.unwrap_or(Kind::Model);
+        let mut o = object(kind, group, p.pos, &id, fields);
         o.name = p.name.clone().unwrap_or_default();
         o.scale = p.scale.filter(|s| *s != [1.0; 3]);
         match (p.rot, p.yaw) {
@@ -1537,33 +1549,48 @@ fn objects(
         let name = name.unwrap_or_else(|| format!("{}_road_{i}", f.name));
         let id = identify(group, &name);
         let n = r.nodes[0];
-        let mut o = object("DecalRoad", group, [n[0], n[1], n[2]], &id, fields);
+        let mut o = object(Kind::Road, group, [n[0], n[1], n[2]], &id, fields);
         o.name = name;
         o.nodes = r.nodes.clone();
         out.push((id, o));
     }
+    for (_, o) in &out {
+        if let Err(e) = check_object(place_of(o), o.kind, &o.name, &o.fields()) {
+            wrong.add(format!("{} {}: {e}", o.shape.as_deref().unwrap_or(o.kind.as_str()), o.name));
+        }
+    }
     Ok(out)
 }
 
-/// An invisible road that traffic follows.
-pub const ROAD: &str = r#"{"material":"road_invisible","drivability":0.7,"improvedSpline":true,"overObjects":true,"autoLanes":false,"useSubdivisions":false}"#;
+/// The fields of a road of which nothing more is said.
+pub const ROAD: &str = r#"{"drivability":0.7}"#;
 
-impl Plan for ScenePlan {
-    type Done = Assembled;
+fn same_file(a: &Path, b: &Path) -> Result<bool> {
+    let read = |p: &Path| fs::read(p).with_context(|| format!("cannot read {}", p.display()));
+    Ok(fs::metadata(a)?.len() == fs::metadata(b)?.len() && read(a)? == read(b)?)
+}
 
-    fn count(self) -> Assembled {
+impl ScenePlan {
+    pub fn count(self) -> Assembled {
         self.report
     }
 
-    fn copies(&self) -> &[(PathBuf, String)] {
-        &self.copies
+    /// Puts the new pictures in the folder `dir` of the project.
+    pub fn copy_files(&self, dir: &Path) -> Result<()> {
+        self.copies.par_iter().try_for_each(|(from, to)| {
+            let to = dir.join("level").join(to);
+            fs::create_dir_all(to.parent().context("no folder")?)?;
+            fs::copy(from, &to).with_context(|| format!("cannot copy {}", from.display()))?;
+            Ok(())
+        })
     }
 
-    fn why(&self) -> String {
+    pub fn why(&self) -> String {
         reason(&self.report.name)
     }
 
-    fn commit(mut self, world: &mut World, by: &str, why: &str) -> Result<Option<Assembled>> {
+    /// None, changing nothing, when somebody changed what the plan counts on; then make a new plan.
+    pub fn commit(mut self, world: &mut World, by: &str, why: &str) -> Result<Option<Assembled>> {
         let still = self
             .objects
             .iter()
@@ -1632,11 +1659,8 @@ mod tests {
     }
 
     fn world() -> World {
-        let mut w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
-        let m = Material::parse("stone", &json!({"name": "stone"})).unwrap();
+        let mut w = World::default();
+        let m = Material::parse("stone", &json!({})).unwrap();
         let draft = Draft {
             materials: vec![("stone".into(), Some(m))],
             ..Default::default()
@@ -1670,8 +1694,8 @@ mod tests {
                 {"material": "stone", "p": [0, 0, 0, 1, 0, 0, 0, 0, 3], "t": [0, 1, 2]}]}]}},
             "objects": [
                 {"shape": "art/generated/tile/post.dae", "pos": [5, 5, 1], "rot": [0, -1, 0, 1, 0, 0, 0, 0, 1]},
-                {"class": "SpotLight", "name": "tile_light", "pos": [5, 5, 4], "rot": [1, 0, 0, 0, 0, 1, 0, -1, 0], "fields": {"range": 9}, "group": "lights"}],
-            "roads": [{"nodes": [[0, 0, 1, 4], [50, 0, 1, 4]], "fields": {"oneWay": true}}]
+                {"kind": "spot_light", "name": "tile_light", "pos": [5, 5, 4], "rot": [1, 0, 0, 0, 0, 1, 0, -1, 0], "fields": {"range": 9}, "group": "lights"}],
+            "roads": [{"nodes": [[0, 0, 1, 4], [50, 0, 1, 4]], "fields": {"one_way": true}}]
         })
     }
 
@@ -1683,7 +1707,7 @@ mod tests {
             .build(&mut w, &file(vec![floor(20, "stone")]), false)
             .unwrap();
         assert_eq!(done.added.values().sum::<usize>(), 4);
-        assert_eq!((done.shapes, done.slots), ([2, 0, 0], [0, 2]));
+        assert_eq!(done.shapes, [2, 0, 0]);
         let floor = &w.shapes["art/generated/tile/static/tile_static_0_0_wide.dae"];
         assert_eq!(floor.triangles(), 800);
         let far = floor.parts.iter().map(|p| p.index_count / 3).min().unwrap();
@@ -1691,11 +1715,11 @@ mod tests {
         let post = w
             .objects
             .values()
-            .find(|o| &*o.group == "main/MissionGroup/generated/tile_props")
+            .find(|o| &*o.group == "tile_props")
             .unwrap();
         // Its x axis points north.
         assert_eq!(&post.rot.unwrap()[..3], [0.0, 1.0, 0.0]);
-        assert!(post.extra.contains("Collision Mesh"));
+        assert!(post.extra.contains("simple"));
         let light = w.objects.values().find_map(|o| crate::lights::of(o)).unwrap();
         assert_eq!(light.beam.unwrap().to, Vec3::NEG_Z, "as docs/build-file.md says");
         let top = w.shapes["art/generated/tile/post.dae"]
@@ -1775,12 +1799,12 @@ mod tests {
         old["name"] = "old".into();
         old["meshes"][0]["far"] = "same".into();
         old["shapes"] = json!({});
-        old["objects"] = json!([{"class": "SpotLight", "pos": [5, 5, 4]}]);
+        old["objects"] = json!([{"kind": "spot_light", "pos": [5, 5, 4]}]);
         let light = t.build(&mut w, &old, false).unwrap().rev;
         let light = w
             .objects
             .values()
-            .find(|o| o.rev == light && &*o.class == "SpotLight");
+            .find(|o| o.rev == light && o.kind == Kind::SpotLight);
         let light = light.unwrap().id;
         let square = json!([[3, 3], [47, 3], [47, 47], [3, 47]]);
         let steps = t.0.join("room.json");
@@ -1820,7 +1844,7 @@ mod tests {
     fn what_must_stay_survives_the_clearing_and_the_rest_is_listed() {
         let t = Temp::new("build-keep");
         let mut w = world();
-        let glass = Material::parse("tower_glass", &json!({"name": "tower_glass"})).unwrap();
+        let glass = Material::parse("tower_glass", &json!({})).unwrap();
         let materials = vec![("tower_glass".into(), Some(glass))];
         let draft = Draft {
             materials,
@@ -1834,8 +1858,8 @@ mod tests {
         old["meshes"][1]["far"] = "same".into();
         old["shapes"] = json!({});
         old["objects"] = json!([
-            {"class": "SpotLight", "name": "in", "pos": [30, 30, 4]},
-            {"class": "SpotLight", "name": "out", "pos": [10, 10, 4]}]);
+            {"kind": "spot_light", "name": "in", "pos": [30, 30, 4]},
+            {"kind": "spot_light", "name": "out", "pos": [10, 10, 4]}]);
         t.build(&mut w, &old, false).unwrap();
         let id = |w: &World, name: &str| w.objects.values().find(|o| o.name == name).unwrap().id;
         let piece = "art/generated/old/static/old_static_0_0_wide.dae";
@@ -1917,6 +1941,46 @@ mod tests {
             assert!(build(&w, steps(wrong, &lights).unwrap()).is_err());
         }
         assert!(steps(json!([{"material": "stone"}]), &lights).is_err());
+    }
+
+    #[test]
+    fn a_file_of_before_builds_the_same() {
+        let t = Temp::new("build-before");
+        let mut w = world();
+        let water = json!({"pos": [0, 0, 0], "scale": [4, 4, 1], "group": "water"});
+        let mut new = file(vec![floor(20, "stone")]);
+        new["materials"] = json!({"wet": {"color": [0.5, 0.5, 0.5, 1.0], "roughness": 0.25}});
+        let mut thing = water.clone();
+        (thing["kind"], thing["fields"]) = ("water".into(), json!({"color": [1.0, 0.0, 0.0], "waves": 0.5}));
+        new["objects"].as_array_mut().unwrap().push(thing);
+        t.build(&mut w, &new, false).unwrap();
+
+        let mut old = new.clone();
+        old["format"] = BEFORE.into();
+        old["materials"] = json!({"wet": {"class": "Material", "Stages": [{"baseColorFactor": [0.5, 0.5, 0.5, 1.0], "roughnessFactor": 0.25}]}});
+        old["roads"][0]["fields"] = json!({"oneWay": true});
+        for (i, class, fields) in [
+            (1, "SpotLight", json!({"range": 9})),
+            (2, "WaterBlock", json!({"baseColor": "255 0 0 255", "overallWaveMagnitude": 0.5, "gridSize": 5})),
+        ] {
+            let o = old["objects"][i].as_object_mut().unwrap();
+            o.remove("kind");
+            o.insert("class".into(), class.into());
+            o.insert("fields".into(), fields);
+        }
+        let again = t.build(&mut w, &old, false).unwrap();
+        assert_eq!((again.unchanged, again.changed, again.deleted, again.added.len()), (5, 0, 0, 0));
+        assert_eq!(again.shapes, [0, 0, 2]);
+
+        let with = |value: Value| {
+            let mut wrong = old.clone();
+            wrong["objects"][2]["fields"] = value;
+            format!("{:#}", t.scene(&wrong).err().unwrap())
+        };
+        assert!(with(json!({"swell": 3})).contains("swell"));
+        assert!(with(json!({"baseColor": null})).contains("null"));
+        old["objects"][2]["kind"] = "water".into();
+        assert!(t.scene(&old).is_err(), "names of both formats");
     }
 
     #[test]

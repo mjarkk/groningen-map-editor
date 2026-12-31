@@ -4,14 +4,14 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Error, Result, bail};
 use glam::Vec3;
 use shared::grid::{Place, Tile};
+use shared::tile::{AUTOMATIC, check_material, check_object};
 
-use crate::files::LevelFile;
-use crate::ground;
+use crate::files::MapFile;
 use crate::model::{Change, Draft, Material, Object, Shape, World};
-use crate::tile::{harmless, harmless_material, place_of, places_changed};
+use crate::tile::{place_of, places_changed};
 
 /// By whom changes are that came from the server.
 pub const SERVER: &str = "server";
@@ -21,6 +21,43 @@ const FAR_OUT: f64 = 100.0;
 /// A new object may stand this far outside the tiles that are open.
 const JUST_OUT: f64 = 30.0;
 
+/// Why nobody can work in a tile with this program, also who has it claimed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lock {
+    /// It is in the format of before. With what the server says when it cannot convert it.
+    Unconverted(Option<String>),
+    OldServer,
+    /// It has a plan in this format, which this program does not know: the plan would no longer fit what is changed here.
+    Plan(String),
+}
+
+impl Lock {
+    /// For on the map.
+    pub fn short(&self) -> &'static str {
+        match self {
+            Self::Unconverted(None) => "locked until the server converted it",
+            Self::Unconverted(Some(_)) => "locked, it cannot be converted",
+            Self::OldServer => "locked, the server is older than this program",
+            Self::Plan(_) => "locked, it needs a newer editor",
+        }
+    }
+}
+
+/// Goes behind the name of the tile.
+impl std::fmt::Display for Lock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unconverted(None) => f.write_str(
+                "is still in the format of before. The server converts all tiles by itself; until that is done you can only look at this one. \
+                 Try again in some minutes, or work in another tile",
+            ),
+            Self::Unconverted(Some(why)) => write!(f, "is still in the format of before, and the server cannot convert it: {why}"),
+            Self::OldServer => f.write_str("can only be looked at: the server is older than this program, and has to be updated first"),
+            Self::Plan(format) => write!(f, "has a plan in the format {format:?}, which this program does not know. Update the editor to work in it"),
+        }
+    }
+}
+
 /// What a change touches, before it is made.
 #[derive(Default)]
 struct Touch<'a> {
@@ -28,7 +65,7 @@ struct Touch<'a> {
     shapes: Vec<&'a Arc<str>>,
     materials: Vec<&'a Arc<str>>,
     new_materials: Vec<(&'a str, &'a Material)>,
-    files: Vec<(&'a Arc<str>, Option<&'a LevelFile>)>,
+    files: Vec<(&'a Arc<str>, Option<&'a MapFile>)>,
 }
 
 fn list(places: &BTreeSet<Place>) -> String {
@@ -161,25 +198,28 @@ impl World {
         for (name, after) in &touch.files {
             places.extend(places_changed(name, self.files.get(*name), *after)?);
         }
+        for (id, o) in touch.objects.iter().filter_map(|(id, o)| Some((id, (*o)?))) {
+            let same = self.objects.get(id).is_some_and(|b| (b.kind, &b.name, &b.extra) == (o.kind, &o.name, &o.extra));
+            if !same {
+                check_object(place_of(o), o.kind, &o.name, &serde_json::from_str(&o.extra)?).map_err(Error::msg)?;
+            }
+        }
+        for (name, m) in &touch.new_materials {
+            check_material(name, &serde_json::from_str(&m.json)?).map_err(Error::msg)?;
+        }
         let Some(open) = &self.open else {
             // This map goes to nobody.
             places.extend(self.users(touch).into_iter().flat_map(|(_, p)| p));
             return Ok(places);
         };
-        for (id, o) in touch.objects.iter().filter_map(|(id, o)| Some((id, (*o)?))) {
-            let same = self.objects.get(id).is_some_and(|b| (&b.class, &b.name, &b.extra) == (&o.class, &o.name, &o.extra));
-            if !same {
-                harmless(place_of(o), &o.class, &o.name, &o.fields())?;
-            }
-        }
+        let closed: BTreeSet<Place> = places.difference(open).copied().collect();
         let shapes = touch.objects.iter().filter_map(|(_, o)| (*o)?.shape.as_ref()).chain(touch.shapes.iter().copied());
-        if let Some(name) = shapes.into_iter().find(|s| s.starts_with(ground::FOLDER)) {
+        if let Some(name) = shapes.into_iter().find(|s| s.starts_with(AUTOMATIC)) {
             bail!("{name} is automatic ground, which only lies in empty tiles. Make ground of your own with the tool `shape`");
         }
-        for (name, m) in &touch.new_materials {
-            harmless_material(name, &serde_json::from_str(&m.json)?)?;
+        if let Some((place, lock)) = closed.iter().find_map(|p| Some((p, self.locks.get(p)?))) {
+            bail!("tile {place} {lock}");
         }
-        let closed: BTreeSet<Place> = places.difference(open).copied().collect();
         if !closed.is_empty() {
             let shapes = touch.objects.iter().filter_map(|(id, _)| self.objects.get(id).filter(|o| place_of(o) == Place::Base)?.shape.as_ref());
             if let Some(tile) = shapes.filter_map(|s| Tile::of_part(s)).find(|t| open.contains(&Place::At(*t))) {
@@ -257,7 +297,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Material, Part, Vertex};
+    use crate::model::{Kind, Material, Part, Vertex};
     use serde_json::json;
 
     const A: Tile = Tile { x: 16984, y: 10641 };
@@ -266,7 +306,7 @@ mod tests {
     fn lamp(x: f64) -> Object {
         Object {
             id: 0,
-            class: "TSStatic".into(),
+            kind: Kind::Model,
             group: "g".into(),
             name: "".into(),
             pos: [x, 0.0, 0.0],
@@ -302,8 +342,6 @@ mod tests {
             vec![part],
             v.into(),
             vec![0, 1, 2],
-            false,
-            None,
             None,
         )
     }
@@ -415,7 +453,7 @@ mod tests {
         );
         w.change("me", "", new("post.dae")).unwrap();
         w.change("me", "", new("lamp_2.dae")).unwrap();
-        let iron = Material::parse("iron", &json!({"doubleSided": true})).unwrap();
+        let iron = Material::parse("iron", &json!({"two_sided": true})).unwrap();
         let iron = Draft {
             materials: vec![("iron".into(), Some(iron))],
             ..Default::default()
@@ -424,30 +462,42 @@ mod tests {
     }
 
     #[test]
-    fn nothing_that_the_game_runs_gets_into_a_tile() {
+    fn only_what_belongs_in_a_tile_gets_into_one() {
         let mut w = world();
-        let add = |class: &str, name: &str, extra: &str| {
-            let o = Object { class: class.into(), name: name.into(), extra: extra.into(), ..lamp(1.0) };
+        let add = |kind: Kind, name: &str, extra: &str| {
+            let o = Object { kind, name: name.into(), extra: extra.into(), ..lamp(1.0) };
             objects(vec![(9, Some(o))])
         };
         for bad in [
-            add("BeamNGTrigger", "", "{}"),
-            add("SpawnSphere", "", r#"{"spawnScript": "echo(1);"}"#),
-            add("TSStatic", "", r#"{"LuaFunction": "x"}"#),
-            add("TSStatic", "a\"}) os.exit()", "{}"),
+            add(Kind::Start, "", r#"{"script": "echo(1);"}"#),
+            add(Kind::Model, "", r#"{"Lua": "x"}"#),
+            add(Kind::Model, "", r#"{"collision": "sometimes"}"#),
+            add(Kind::Model, "a\"}) os.exit()", "{}"),
         ] {
             assert!(w.change("me", "", bad).is_err());
         }
-        w.change("me", "", add("TSStatic", "post 1", r#"{"collisionType": "None"}"#)).unwrap();
+        w.change("me", "", add(Kind::Model, "post 1", r#"{"collision": "none"}"#)).unwrap();
         let odd = Material::parse("odd", &json!({"class": "Prefab"})).unwrap();
         let odd = Draft { materials: vec![("odd".into(), Some(odd))], ..Default::default() };
         assert!(w.change("me", "", odd).is_err());
     }
 
     #[test]
+    fn who_cannot_work_in_a_tile_hears_why() {
+        let mut w = world();
+        w.locks = [(Place::At(B), Lock::Plan("ground-9".into()))].into();
+        let there = || objects(vec![(9, Some(lamp(500.0)))]);
+        let said = w.change("me", "", there()).err().unwrap().to_string();
+        assert!(said.contains("Update the editor") && said.contains("ground-9"), "{said}");
+        w.locks.clear();
+        let said = w.change("me", "", there()).err().unwrap().to_string();
+        assert!(said.contains("Claim it first"), "{said}");
+    }
+
+    #[test]
     fn automatic_ground_is_no_model_to_place() {
         let mut w = world();
-        let name = format!("{}16990-10641.dae", ground::FOLDER);
+        let name = format!("{}16990-10641.dae", AUTOMATIC);
         w.commit(SERVER, "", Draft { shapes: vec![(name.as_str().into(), Some(shape(&name, 1.0)))], ..Default::default() });
         let copy = Object { shape: Some(name.as_str().into()), ..lamp(1.0) };
         let said = w.change("me", "", objects(vec![(9, Some(copy))])).err().unwrap().to_string();
@@ -479,7 +529,7 @@ mod tests {
                 .iter()
                 .map(|(n, x)| json!({"name": n, "spot": {"at": [x, 0.0, 0.0], "radius": 5.0}}))
                 .collect();
-            let f = LevelFile::new(&serde_json::to_vec(&list).unwrap());
+            let f = MapFile::new(&serde_json::to_vec(&list).unwrap());
             Draft {
                 files: vec![("labels.json".into(), Some(f))],
                 ..Default::default()

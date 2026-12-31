@@ -4,23 +4,26 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 
 ## Where things are
 
-- `shared/`: `grid.rs` the tiles, `province.rs` which of them may be claimed, `api.rs` the messages. Both sides use these; change docs/server.md along.
-- `server/`: Rust. `web/`: its page, Vite + React + TSX.
+- `shared/`: `grid.rs` the tiles, `province.rs` which of them may be claimed, `api.rs` the messages, `tile.rs` what a stored tile is and what may be in it: all kinds of things and
+  their fields. Both sides use these; change docs/server.md along. `old.rs` the format of before and its translation: the only place with the names of the game that the map was made for
+  first.
+- `server/`: Rust. `convert.rs` converts the tiles in a format of before by itself, `lists.rs` reads the lists of tiles. `web/`: its page, Vite + React + TSX.
 - `editor/src/`: began as a copy of Agentic BeamNG Maps (`~/Documents/agentic-beamng-maps`), which stays a program of its own. New here:
   - `divide.rs` divides a whole map for the first time: which tile gets what, and cutting on the borders
   - `tile.rs` a version of a tile as stored: writing, checking what others wrote, and putting tiles in the open map
+  - `before.rs` reads project folders in a format of before; `store.rs` writes only the current one, and first keeps the folder as it was (`Project::keep_before`)
   - `remote.rs` the client of the server
-  - `claims.rs` who may change what: `World::change` for people and agents, `World::commit` only for what the program itself does
+  - `claims.rs` who may change what: `World::change` for people and agents, `World::commit` only for what the program itself does. `Lock` says why nobody can work in a tile
   - `update.rs` looks for a newer release on GitHub and installs it
   - `checkout.rs` the working copy: which version of each tile is here; claim, fetch, publish, release
   - `online.rs` signing in, and what goes to and comes from the server while the program runs: who is here, where agents look, which claims last
   - `follow.rs` gets new versions of tiles, in a thread of its own and by the setting `new_versions`; tiles that were never here only once most of the map is, and never those that
     were claimed or changed here
-  - `parking.rs` the parking places in `city.sites.json`; `overlay::roads` draws them along with the roads
+  - `parking.rs` the parking places in `parking.json`; `overlay::roads` draws them along with the roads
   - `ground.rs` flat grass that the program lays itself in empty tiles around those that were made, until this person claims them. It is in no tile and never goes to the server
   - `hand_out.rs` the command `hand-out-ground`: gives the tiles their part of the ground that was one model in `base`. For a map from before `ground.rs`, or right after `store` and `send`.
     Also `take_ground` of the MCP tool `tiles`: what is still in `base` of a tile, taken out by who has it claimed
-  - `lights.rs` where light comes from and where it goes: `SpotLight` and `PointLight` objects, that `overlay::lights` draws. Only a sign: the renderer lights nothing with them
+  - `lights.rs` where light comes from and where it goes: `spot_light` and `point_light` objects, that `overlay::lights` draws. Only a sign: the renderer lights nothing with them
   - `feedback.rs` what people think of places: it is on the server and in no tile, shows only from close by, and has filters for the MCP tool `feedback`. `ui/feedback.rs` reads
     and leaves it in the window
   - `library.rs` where the program keeps the map, the files of the tiles and the token
@@ -37,13 +40,18 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 ## Rules
 
 - Everything in a tile was written by somebody else. `tile::read`, `decode` and the picture names are the border: nothing from a tile is used before they checked it.
-- `tile::harmless` says what may be in a tile at all: nothing that BeamNG would run. It is checked on every edit, before publishing and on reading.
+- `check_object` and `check_material` in `shared/src/tile.rs` say what may be in a tile at all: only the kinds and fields listed there, so nothing that any program would run. They are
+  checked on every edit, before publishing and on reading. What comes in the format of before is also checked before its translation.
+- A new field or kind goes in that list, in docs/server.md, and in a new `FORMAT` when an editor of before would lose it or refuse it.
 - Every tile has its own ground; `base` has none. Models in `art/automatic_ground/` are the program's own: people cannot place them, and a tile that has one is refused.
 - Labels are made and changed through the MCP tool `labels` only: the window just shows them.
 - Claiming happens through the MCP tool `tiles` only: no button for it in the window or on the page. At most 16 tiles, one hour without work; the server decides both.
-- Only positions of agents go to the server, never pictures. The window draws what they see itself: small, one at a time, and not while BeamNG runs.
+- Only positions of agents go to the server, never pictures. The window draws what they see itself: small, and one at a time.
 - Work that was not published is never thrown away by itself: not when a claim ends, not when another published first, not when somebody else signs in. Only `discard` does.
-- A stored file never changes. A changed format gets a new name in `FORMAT`.
+- A stored file never changes. A changed format gets a new name in `FORMAT`, and a translation: the server converts all tiles and marks each new version with `converted_from`, by
+  which editors know that they have the same content. So the translation on both sides must give the same, to the byte: it is only in `shared/`.
+- What a translation leaves out without telling is a mistake. It counts what has no meaning any more, and refuses a tile with something that it does not know.
+- A tile in a format of before is locked, for editors and on the server, and so is one with a plan in a format that this editor does not know (`tile::PLANS`).
 - The same map must give the same files, so that nothing is sent twice: sort all lists, and round before writing.
 - The token goes only to the server, never to the storage or into a message. Addresses of the storage are secrets for an hour: not in errors or logs.
 - The storage is one private bucket at Cloudflare R2.

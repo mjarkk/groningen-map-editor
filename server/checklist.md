@@ -39,7 +39,7 @@ How to use it:
       Compare a picture with one in `mode: "collision"`: ground that is missing there is not solid.
 - [ ] **Nothing solid that one does not see**, on or above a road.
 - [ ] **Nothing stands in a lane**: no lamp, tree, sign, hedge or loose slab on a carriageway, a cycle path or a parking place, unless it is so in reality.
-- [ ] **AI roads still lie on the road** after you changed it, and `check` finds no holes, bumps or obstacles in them.
+- [ ] **The lines that traffic follows still lie on the road** after you changed it, and `check` finds no holes, bumps or obstacles in them.
 
 ## Trees and plants
 
@@ -75,7 +75,7 @@ How to use it:
 
 - [ ] **A lamp took its light along.** They are two objects: look with `show: ["lights"]`.
 - [ ] **Lines lie on the road**, do not float or sink into it, and are where the aerial photo has them.
-- [ ] **Parking places fit the ground that you changed.** Their entries are in `city.sites.json`: look with `show: ["roads"]`.
+- [ ] **Parking places fit the ground that you changed.** Their entries are in `parking.json`: look with `show: ["roads"]`.
 
 ## Borders with other tiles
 

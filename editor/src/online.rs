@@ -17,6 +17,7 @@ use shared::api::{
 use shared::grid::{Place, Tile};
 
 use crate::checkout::{self, Checkout, Download, Hands, Outcome};
+use crate::claims::Lock;
 use crate::feedback::Notes;
 use crate::library::Library;
 use crate::model::{World, now};
@@ -45,6 +46,8 @@ pub struct Shown {
     pub by: Option<String>,
     pub at: Option<u64>,
     pub note: Option<String>,
+    /// Why nobody can work in it with this program.
+    pub lock: Option<Lock>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +64,18 @@ impl Overview {
     /// The version that is here of the tile around `at`.
     pub fn here(&self, at: Vec3) -> Option<u32> {
         self.tiles.get(&Place::At(Tile::at([at.x.into(), at.y.into()])))?.here
+    }
+
+    /// The tiles in which nobody can work with this program, by the reason.
+    pub fn locks(&self) -> Vec<(&Lock, Vec<Place>)> {
+        let mut all: Vec<(&Lock, Vec<Place>)> = vec![];
+        for (place, lock) in self.tiles.iter().filter_map(|(p, t)| Some((*p, t.lock.as_ref()?))) {
+            match all.iter_mut().find(|(l, _)| *l == lock) {
+                Some((_, places)) => places.push(place),
+                None => all.push((lock, vec![place])),
+            }
+        }
+        all
     }
 
     pub fn is_mine(&self, claim: &Claim) -> bool {
@@ -299,6 +314,9 @@ impl Online {
         }
         for p in &open {
             tiles.entry(*p).or_default().open = true;
+        }
+        for (p, lock) in &world.locks {
+            tiles.entry(*p).or_default().lock = Some(lock.clone());
         }
         for p in &world.touched {
             tiles.entry(*p).or_default().touched = true;

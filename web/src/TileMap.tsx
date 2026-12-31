@@ -323,6 +323,7 @@ const Square = memo(function Square(props: SquareProps) {
             {kind === 'yours' && <b>Yours</b>}
             {kind === 'taken' && <b>{by}</b>}
             {kind === 'free' && <b>Free</b>}
+            {kind === 'waiting' && <b>Waits</b>}
             {kind === 'empty' && <b>Empty</b>}
             {left && <span>{left}</span>}
             {version > 0 && <span>version {version}</span>}
@@ -338,6 +339,7 @@ export function Sign({ kind }: { kind: Kind }) {
   const paths: Record<Kind, string> = {
     empty: '',
     free: 'M8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z',
+    waiting: 'M4 3h8M4 13h8M5 3c0 4 6 6 6 10M11 3c0 4-6 6-6 10',
     yours: 'M3 8.5l3.2 3.2L13 5',
     taken: 'M4 7.5h8v6H4zM5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5',
   }

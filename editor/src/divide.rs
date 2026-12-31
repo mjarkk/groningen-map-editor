@@ -14,10 +14,11 @@ use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde_json::Value;
 use shared::grid::{ORIGIN, Place, Tile};
+use shared::tile::KEY_FIELD;
 
 use crate::build::{Mesh, Triangle, resize_levels};
 use crate::model::{
-    COLLISION_DETAIL, Material, Object, Shape, Vertex, World, bounds, pack_normal, unpack_normal,
+    COLLISION_DETAIL, Kind, Material, Object, Shape, Vertex, World, bounds, pack_normal, unpack_normal,
 };
 use crate::store::Scratch;
 
@@ -475,7 +476,7 @@ fn mesh_of(s: &Shape) -> Mesh {
 fn without_identity(extra: &str) -> String {
     let mut fields: serde_json::Map<String, Value> =
         serde_json::from_str(extra).unwrap_or_default();
-    fields.remove("persistentId");
+    fields.remove(KEY_FIELD);
     Value::Object(fields).to_string()
 }
 
@@ -556,7 +557,7 @@ pub(crate) fn cut_model(o: &Object, s: &Shape, buildings: &Buildings) -> Vec<(Ob
         }
         new.shape = Some(name.clone());
         let script = s.script.clone().filter(|_| !several && !rebase);
-        let shape = std::mem::take(mesh).into_shape(name, s.billboard.clone(), script);
+        let shape = std::mem::take(mesh).into_shape(name, script);
         done.push((new, Some(shape)));
     }
     // The largest piece goes on as the object it was.
@@ -683,9 +684,9 @@ fn divide_object(
     buildings: &Buildings,
 ) -> Vec<(Object, Option<Shape>)> {
     let plain = |list: Vec<Object>| list.into_iter().map(|o| (o, None)).collect();
-    match (&*o.class, w.shape_of(o)) {
-        ("TSStatic", Some(s)) if once => divide_model(o, s, buildings),
-        ("TSStatic" | "SpotLight" | "PointLight", s) => {
+    match (o.kind, w.shape_of(o)) {
+        (Kind::Model, Some(s)) if once => divide_model(o, s, buildings),
+        (Kind::Model | Kind::SpotLight | Kind::PointLight, s) => {
             let pos = DVec2::new(o.pos[0], o.pos[1]);
             let middle = s.map(|s| {
                 let (a, b) = box_of(s, &transform(o));
@@ -697,8 +698,8 @@ fn divide_object(
                 ..o.clone()
             }])
         }
-        ("DecalRoad", _) if o.nodes.len() > 1 => plain(divide_road(o)),
-        ("WaterBlock", _) => {
+        (Kind::Road, _) if o.nodes.len() > 1 => plain(divide_road(o)),
+        (Kind::Water, _) => {
             let mut boxes = vec![];
             divide_water(o, &mut boxes);
             for (i, b) in boxes.iter_mut().enumerate().skip(1) {
@@ -773,8 +774,8 @@ pub fn divide(w: &World, dir: &Path, buildings: &Buildings) -> Result<(World, Di
         .map(Arc::new)
         .collect();
     let mut out = World {
-        level: w.level.clone(),
         files: w.files.clone(),
+        plans: w.plans.clone(),
         rev: 1,
         next_id: w.next_id,
         ..Default::default()
@@ -782,9 +783,9 @@ pub fn divide(w: &World, dir: &Path, buildings: &Buildings) -> Result<(World, Di
     let mut report = Divided::default();
     for p in done {
         if p.list.len() > 1 {
-            match &*p.list[0].0.class {
-                "DecalRoad" => report.cut_roads += 1,
-                "WaterBlock" => report.cut_water += 1,
+            match p.list[0].0.kind {
+                Kind::Road => report.cut_roads += 1,
+                Kind::Water => report.cut_water += 1,
                 _ => report.cut_models += 1,
             }
         }
@@ -931,13 +932,13 @@ mod tests {
         for (m, l) in lists {
             mesh.triangles.insert((200, m.into()), l);
         }
-        mesh.into_shape(name.into(), None, None)
+        mesh.into_shape(name.into(), None)
     }
 
-    fn object(class: &str, shape: Option<&str>) -> Object {
+    fn object(kind: Kind, shape: Option<&str>) -> Object {
         Object {
             id: 0,
-            class: class.into(),
+            kind,
             group: "g".into(),
             name: "thing".into(),
             pos: [0.0; 3],
@@ -945,7 +946,7 @@ mod tests {
             scale: None,
             shape: shape.map(Into::into),
             nodes: vec![],
-            extra: r#"{"persistentId":"a","keep":1}"#.into(),
+            extra: r#"{"key":"a","keep":1}"#.into(),
             tile: None,
             rev: 0,
             by: "".into(),
@@ -1005,7 +1006,7 @@ mod tests {
         let x = border() as f32;
         let s = shape("g.dae", vec![("grass", square(x, 0.0, 100.0, 1.0))]);
         let (w, done) = run(
-            &world(vec![object("TSStatic", Some("g.dae"))], vec![s]),
+            &world(vec![object(Kind::Model, Some("g.dae"))], vec![s]),
             &Buildings::default(),
             "ground",
         );
@@ -1034,7 +1035,7 @@ mod tests {
         let own = w
             .objects
             .values()
-            .filter(|o| o.extra.contains("persistentId"))
+            .filter(|o| o.extra.contains("key"))
             .count();
         assert_eq!(own, 1, "two objects never share an identity");
         assert!(w.objects.values().all(|o| o.extra.contains("keep")));
@@ -1050,7 +1051,7 @@ mod tests {
         }
         let s = shape("g.dae", vec![("grass", ground)]);
         let (w, _) = run(
-            &world(vec![object("TSStatic", Some("g.dae"))], vec![s]),
+            &world(vec![object(Kind::Model, Some("g.dae"))], vec![s]),
             &Buildings::default(),
             "seam",
         );
@@ -1088,14 +1089,14 @@ mod tests {
         );
         // A window in the west wall, which is a model of its own placed twice.
         let window = shape("window.dae", vec![("glass", square(0.0, 0.0, 0.4, 0.0))]);
-        let mut a = object("TSStatic", Some("window.dae"));
+        let mut a = object(Kind::Model, Some("window.dae"));
         a.pos = [x - 2.0, 1.0, 3.0];
         let b = Object {
             pos: [x - 40.0, 1.0, 3.0],
             ..a.clone()
         };
         let w = world(
-            vec![object("TSStatic", Some("m.dae")), a, b],
+            vec![object(Kind::Model, Some("m.dae")), a, b],
             vec![s, window],
         );
         let (w, _) = run(&w, &buildings, "house");
@@ -1125,7 +1126,7 @@ mod tests {
         let before: f64 = 732.16 * 3.0;
         let s = shape("wall.dae", vec![("brick", wall)]);
         let (w, _) = run(
-            &world(vec![object("TSStatic", Some("wall.dae"))], vec![s]),
+            &world(vec![object(Kind::Model, Some("wall.dae"))], vec![s]),
             &Buildings::default(),
             "wall",
         );
@@ -1139,19 +1140,19 @@ mod tests {
     #[test]
     fn roads_and_water_are_divided_and_the_sky_belongs_to_all() {
         let x = border();
-        let mut road = object("DecalRoad", None);
+        let mut road = object(Kind::Road, None);
         road.nodes = vec![
             [x - 100.0, 0.0, 1.0, 6.0],
             [x + 60.0, 0.0, 2.6, 6.0],
             [x + 80.0, 0.0, 2.6, 4.0],
         ];
-        let mut water = object("WaterBlock", None);
+        let mut water = object(Kind::Water, None);
         (water.pos, water.scale) = ([x, 0.0, 0.5], Some([400.0, 30.0, 8.0]));
-        let w = world(vec![road, water, object("ScatterSky", None)], vec![]);
+        let w = world(vec![road, water, object(Kind::Sky, None)], vec![]);
         let (w, done) = run(&w, &Buildings::default(), "roads");
         assert_eq!((done.cut_roads, done.cut_water), (1, 1));
-        let of = |class: &'static str| w.objects.values().filter(move |o| &*o.class == class);
-        let roads: Vec<_> = of("DecalRoad").collect();
+        let of = |kind: Kind| w.objects.values().filter(move |o| o.kind == kind);
+        let roads: Vec<_> = of(Kind::Road).collect();
         assert_eq!(roads.len(), 2);
         let (west, east) = (&roads[0], &roads[1]);
         assert_eq!(
@@ -1162,11 +1163,11 @@ mod tests {
         assert_eq!(west.nodes[1], east.nodes[0], "they meet in one node");
         assert!((west.nodes[1][2] - 2.0).abs() < 0.01, "on the slope");
         assert_ne!(west.name, east.name);
-        let covered: f64 = of("WaterBlock")
+        let covered: f64 = of(Kind::Water)
             .map(|o| o.scale.unwrap()[0] * o.scale.unwrap()[1])
             .sum();
         assert_eq!(covered, 12_000.0);
-        for o in of("WaterBlock") {
+        for o in of(Kind::Water) {
             let Some(Place::At(t)) = o.tile else {
                 panic!("water has a tile")
             };
@@ -1177,7 +1178,7 @@ mod tests {
                     .all(|d| t.outside([o.pos[0] + d, 0.0]) < WATER)
             );
         }
-        assert_eq!(of("ScatterSky").next().unwrap().tile, Some(Place::Base));
+        assert_eq!(of(Kind::Sky).next().unwrap().tile, Some(Place::Base));
     }
 
     #[test]

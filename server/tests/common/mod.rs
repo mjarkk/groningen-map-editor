@@ -75,6 +75,14 @@ pub fn blob(content: &[u8]) -> Blob {
     }
 }
 
+/// The list of an empty tile, another one for every name.
+pub fn list(name: &str) -> Vec<u8> {
+    let list = json!({
+        "format": shared::tile::FORMAT, "tile": A, "packs": {}, "objects": [], "shapes": {}, "materials": {}, "files": {}, "loose": {"name.json": name}
+    });
+    zstd::encode_all(list.to_string().as_bytes(), 1).unwrap()
+}
+
 impl Bench {
     pub fn new() -> Self {
         Self::with(&[])

@@ -44,6 +44,8 @@ All come from the environment. An empty one counts as not filled in.
 - `groningen-map-server`: serves until SIGTERM or SIGINT. Downloads that are going on get 5 seconds to finish.
 - `groningen-map-server health`: ends with 0 when the server on this computer works. The image uses it as its health check.
 - `groningen-map-server backup <file>`: copies the database, also while the server runs. `-` writes it to the standard output.
+- `groningen-map-server check`: reads all current tiles and says whether they can be converted to the current format, and what of them gets lost. Changes nothing, also beside a
+  server that runs, and ends with an error when one cannot.
 
 Without R2 the files are in `DATA_DIR/blobs`. Copy that folder after the database, not before it: files never change, so all that the database names are then there.
 
@@ -51,6 +53,7 @@ Without R2 the files are in `DATA_DIR/blobs`. Copy that folder after the databas
 
 - Claims end one hour after the last work of their owner.
 - A file that was announced but not published is deleted after 7 days. Files of versions are never deleted.
+- Tiles in a format of before are converted when the server starts, see "Conversion" in [docs/server.md](../docs/server.md).
 
 ## Moving the files
 

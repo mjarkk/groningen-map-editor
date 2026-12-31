@@ -30,7 +30,8 @@ pub fn count(
 pub fn last(tx: &Transaction, person: &str) -> rusqlite::Result<Vec<ActiveDay>> {
     let mut rows = tx.prepare_cached(
         "SELECT day, downloaded, uploaded,
-             (SELECT COUNT(*) FROM versions WHERE name = by AND at >= day AND at < day + ?3 AND restored_from IS NULL)
+             (SELECT COUNT(*) FROM versions WHERE name = by AND at >= day AND at < day + ?3 AND restored_from IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.tile = versions.tile AND c.version = versions.version))
          FROM active_days WHERE name = ?1 ORDER BY day DESC LIMIT ?2",
     )?;
     rows.query_map(params![person, LAST_DAYS, DAY], |row| {

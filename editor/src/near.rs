@@ -97,14 +97,14 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Draft;
+    use crate::model::{Draft, Kind};
 
     #[test]
     fn follows_what_happens_to_the_world() {
         let mut w = World::default();
         let lamp = |x: f64, shape: Option<&str>| Object {
             id: 0,
-            class: "TSStatic".into(),
+            kind: Kind::Model,
             group: "".into(),
             name: String::new(),
             pos: [x, 0.0, 0.0],
@@ -112,7 +112,7 @@ mod tests {
             scale: None,
             shape: shape.map(Into::into),
             nodes: vec![],
-            extra: String::new(),
+            extra: "{}".into(),
             tile: None,
             rev: 0,
             by: "".into(),

@@ -1,4 +1,4 @@
-//! The JSON files that lie loose in the folder of the level, such as `signals.json` and the parking places. The map refers to them
+//! The JSON files that lie loose beside the map, such as `signals.json` and the parking places. The map refers to them
 //! and they to the map, so they are in the history too. The folder `level/` of the project has them as they were last saved.
 
 use std::collections::BTreeMap;
@@ -8,26 +8,27 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use shared::tile::{is_loose, is_picture};
 
 use crate::model::Fnv;
 
 /// Content of one file, compressed: the history keeps many versions of files of some MB.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LevelFile {
+pub struct MapFile {
     packed: Vec<u8>,
     hash: u64,
     len: u64,
 }
 
-pub type LevelFiles = BTreeMap<Arc<str>, Arc<LevelFile>>;
+pub type MapFiles = BTreeMap<Arc<str>, Arc<MapFile>>;
 
-impl PartialEq for LevelFile {
+impl PartialEq for MapFile {
     fn eq(&self, other: &Self) -> bool {
         (self.hash, self.len) == (other.hash, other.len)
     }
 }
 
-impl LevelFile {
+impl MapFile {
     pub fn new(bytes: &[u8]) -> Self {
         let mut hash = Fnv::default();
         hash.write(bytes);
@@ -47,24 +48,39 @@ impl LevelFile {
     }
 }
 
-/// Whether a path in the level is such a file. Hidden ones are notes of this program.
-pub fn loose(name: &str) -> bool {
-    name.ends_with(".json") && !name.starts_with('.') && !name.contains('/')
+/// The name of a file as the map has it: with `/` between the folders, on Windows too.
+pub fn relative(root: &Path, p: &Path) -> String {
+    let parts = p.strip_prefix(root).unwrap_or(p).components();
+    let parts: Vec<_> = parts.map(|c| c.as_os_str().to_string_lossy()).collect();
+    parts.join("/")
+}
+
+/// A path without its extension: a material that names a `.png` also gets the `.dds` beside it.
+pub fn stem(path: &str) -> &str {
+    match path.rfind('.') {
+        Some(dot) if !path[dot..].contains('/') => &path[..dot],
+        _ => path,
+    }
+}
+
+/// Stems of all pictures of the map that a text of JSON names.
+pub fn files_in(json: &str) -> impl Iterator<Item = &str> {
+    json.split('"').filter(|s| is_picture(s)).map(stem)
 }
 
 /// Those of a folder.
-pub fn read(folder: &Path) -> Result<LevelFiles> {
+pub fn read(folder: &Path) -> Result<MapFiles> {
     let list = match fs::read_dir(folder) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LevelFiles::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(MapFiles::new()),
         other => other.with_context(|| format!("cannot read {}", folder.display()))?,
     };
-    let mut files = LevelFiles::new();
+    let mut files = MapFiles::new();
     for entry in list {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if loose(&name) && entry.path().is_file() {
+        if is_loose(&name) && entry.path().is_file() {
             let bytes = fs::read(entry.path()).with_context(|| format!("cannot read {name}"))?;
-            files.insert(name.into(), Arc::new(LevelFile::new(&bytes)));
+            files.insert(name.into(), Arc::new(MapFile::new(&bytes)));
         }
     }
     Ok(files)
@@ -74,7 +90,7 @@ pub fn read(folder: &Path) -> Result<LevelFiles> {
 const VERSIONS: &str = ".versions.json";
 
 /// Writes them to a folder of their own, where somebody can change them for [`Edited`].
-pub fn hand_out(files: &LevelFiles, folder: &Path) -> Result<()> {
+pub fn hand_out(files: &MapFiles, folder: &Path) -> Result<()> {
     if !folder.is_absolute() {
         bail!("the folder must be a full path");
     }
@@ -94,7 +110,7 @@ pub fn hand_out(files: &LevelFiles, folder: &Path) -> Result<()> {
 
 /// A folder of [`hand_out`] that comes back.
 pub struct Edited {
-    files: LevelFiles,
+    files: MapFiles,
     versions: BTreeMap<String, String>,
 }
 
@@ -118,7 +134,7 @@ impl Edited {
     }
 
     /// The files that differ. Refuses when others changed one of them since it was handed out.
-    pub fn changes(&self, now: &LevelFiles) -> Result<Vec<(Arc<str>, Option<LevelFile>)>> {
+    pub fn changes(&self, now: &MapFiles) -> Result<Vec<(Arc<str>, Option<MapFile>)>> {
         let mut out = vec![];
         for (name, new) in &self.files {
             let there = now.get(name);
@@ -138,7 +154,6 @@ impl Edited {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::level::export;
     use crate::model::{Draft, World};
     use crate::store::{PackWriter, Project, Snapshot};
     use parking_lot::RwLock;
@@ -161,7 +176,7 @@ mod tests {
             fs::create_dir_all(dir.join("level")).unwrap();
             fs::write(dir.join("level/signals.json"), "[1]").unwrap();
             let pack = PackWriter::create(&dir).unwrap();
-            Project::create(&dir, "p", "l", pack, &World::default()).unwrap();
+            Project::create(&dir, "p", pack, &World::default()).unwrap();
             dir
         }
 
@@ -184,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn files_are_undone_saved_and_exported_with_the_map() {
+    fn files_are_undone_and_saved_with_the_map() {
         let t = Temp::new("files");
         let dir = t.project();
         let signals = dir.join("level/signals.json");
@@ -205,10 +220,6 @@ mod tests {
         w.undo(three.rev, "b").unwrap();
         w.undo(two, "a").unwrap();
         w.undo(new, "a").unwrap();
-        let out = t.0.join("out");
-        export(&w, &dir, &out, "l").unwrap();
-        assert_eq!(fs::read(out.join("signals.json")).unwrap(), b"[1]");
-        assert!(!out.join("sites.json").exists());
         p.save(Snapshot::of(&w)).unwrap();
         assert_eq!(on_disk(), "[1]");
         assert!(!dir.join("level/sites.json").exists());

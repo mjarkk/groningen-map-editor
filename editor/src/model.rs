@@ -11,13 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use shared::grid::Place;
+use shared::tile::Plans;
+pub use shared::tile::{COLLISION_DETAIL, Kind, Part};
 
-use crate::files::{LevelFile, LevelFiles};
+use crate::claims::Lock;
+use crate::files::{MapFile, MapFiles};
 use crate::geom::Lookup;
 use crate::near::Near;
-
-/// Detail number of hidden collision geometry (`Colmesh-1` in the level files).
-pub const COLLISION_DETAIL: i32 = -1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -47,19 +47,6 @@ pub fn unpack_normal(p: [i16; 2]) -> Vec3 {
     n.x -= t.copysign(n.x);
     n.y -= t.copysign(n.y);
     n.normalize_or(Vec3::Z)
-}
-
-/// Triangles of one material inside one node of a shape.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Part {
-    pub node: String,
-    /// The part is drawn when the shape covers at least this many pixels.
-    pub detail: i32,
-    pub material: String,
-    pub first_vertex: u32,
-    pub vertex_count: u32,
-    pub first_index: u32,
-    pub index_count: u32,
 }
 
 pub enum Geometry {
@@ -107,8 +94,6 @@ pub struct Shape {
     pub parts: Vec<Part>,
     pub min: Vec3,
     pub max: Vec3,
-    pub collision_node: bool,
-    pub billboard: Option<String>,
     /// The Lua script that made it, when an agent wrote it.
     pub script: Option<String>,
     pub hash: u64,
@@ -124,22 +109,18 @@ impl Shape {
         parts: Vec<Part>,
         mut vertices: Vec<Vertex>,
         mut indices: Vec<u32>,
-        collision_node: bool,
-        billboard: Option<String>,
         script: Option<String>,
     ) -> Self {
         // Lists that grew have up to twice the room they need.
         vertices.shrink_to_fit();
         indices.shrink_to_fit();
-        let hash = fingerprint(&vertices, &indices, &parts, collision_node);
+        let hash = fingerprint(&vertices, &indices, &parts);
         let (min, max) = bounds(vertices.iter().map(|v| Vec3::from(v.pos)));
         Self {
             name,
             parts,
             min,
             max,
-            collision_node,
-            billboard,
             script,
             hash,
             geometry: Geometry::Owned { vertices, indices },
@@ -153,7 +134,6 @@ impl Shape {
         Self {
             name: self.name.clone(),
             parts: self.parts.clone(),
-            billboard: self.billboard.clone(),
             script: self.script.clone(),
             geometry,
             packed: Mutex::new(*self.packed.lock()),
@@ -174,21 +154,13 @@ impl Shape {
             }
         }
         if touched {
-            new.hash = fingerprint(
-                self.vertices(),
-                self.indices(),
-                &new.parts,
-                self.collision_node,
-            );
+            new.hash = fingerprint(self.vertices(), self.indices(), &new.parts);
         }
         new
     }
 
-    /// Whether both look and collide the same. Normals are rounded in the level files, so they may differ a little.
+    /// Whether both look and collide the same. Normals are rounded on the way through a build file, so they may differ a little.
     pub fn same_content(&self, other: &Self) -> bool {
-        if self.billboard != other.billboard {
-            return false;
-        }
         if self.hash == other.hash {
             return true;
         }
@@ -199,8 +171,7 @@ impl Shape {
                     || (unpack_normal(a.normal) - unpack_normal(b.normal)).length() < 5e-4)
         };
         let (a, b) = (self.vertices(), other.vertices());
-        self.collision_node == other.collision_node
-            && self.parts == other.parts
+        self.parts == other.parts
             && a.len() == b.len()
             && self.indices() == other.indices()
             && a.iter().zip(b).all(|(a, b)| near(a, b))
@@ -258,7 +229,7 @@ impl Shape {
         (self.min + self.max) / 2.0
     }
 
-    /// Material names, each once: the game takes one slot for every one of them.
+    /// Material names, each once.
     pub fn materials(&self) -> Vec<&str> {
         let mut m: Vec<&str> = self.parts.iter().map(|p| p.material.as_str()).collect();
         m.sort_unstable();
@@ -267,7 +238,8 @@ impl Shape {
     }
 }
 
-fn fingerprint(vertices: &[Vertex], indices: &[u32], parts: &[Part], collision_node: bool) -> u64 {
+/// Tiles that are stored have been compared by it, so it must stay the same for the same model.
+fn fingerprint(vertices: &[Vertex], indices: &[u32], parts: &[Part]) -> u64 {
     let mut hash = Fnv::default();
     hash.write(bytemuck::cast_slice(vertices));
     hash.write(bytemuck::cast_slice(indices));
@@ -276,7 +248,8 @@ fn fingerprint(vertices: &[Vertex], indices: &[u32], parts: &[Part], collision_n
         hash.write(p.material.as_bytes());
         hash.write(&p.first_index.to_le_bytes());
     }
-    hash.write(&[collision_node as u8]);
+    let collides = parts.iter().any(|p| p.detail == COLLISION_DETAIL);
+    hash.write(&[collides as u8]);
     hash.0
 }
 
@@ -307,12 +280,20 @@ impl Fnv {
     }
 }
 
+/// The same key for the same text, in the form of a UUID. What a build file made is found back by it.
+pub fn key_of(text: &str) -> String {
+    let (mut a, mut b) = (Fnv(1), Fnv(2));
+    a.write(text.as_bytes());
+    b.write(text.as_bytes());
+    let h = format!("{:016x}{:016x}", a.0, b.0);
+    format!("{}-{}-5{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..])
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: u64,
-    /// BeamNG class: TSStatic, DecalRoad, WaterBlock, SpotLight, ...
-    pub class: Arc<str>,
-    /// Folder of the scene tree, e.g. `main/MissionGroup/generated/ai_roads`.
+    pub kind: Kind,
+    /// Folder of the scene tree, such as `streets/lamps`; empty at the top.
     pub group: Arc<str>,
     pub name: String,
     pub pos: [f64; 3],
@@ -322,7 +303,7 @@ pub struct Object {
     pub shape: Option<Arc<str>>,
     /// Centre line of a road: x, y, z, width.
     pub nodes: Vec<[f64; 4]>,
-    /// All other BeamNG fields, as the text of a JSON object.
+    /// The fields of its kind, see [`Kind::fields`], as the text of a JSON object.
     pub extra: String,
     /// The tile it belongs to. A house stands in one tile as a whole, so this does not always follow from its place.
     pub tile: Option<Place>,
@@ -371,16 +352,16 @@ impl Object {
         self.fields().remove(key)
     }
 
+    /// Looked at for every object of the map, so without reading the JSON.
     pub fn collides(&self) -> bool {
-        self.extra.contains("\"collisionType\"")
-            && !self.extra.contains("\"collisionType\":\"None\"")
+        self.extra.contains("\"collision\"") && !self.extra.contains("\"collision\":\"none\"")
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Material {
     pub name: String,
-    /// The complete BeamNG definition; everything below is read from it.
+    /// The complete definition, a JSON object with fields of [`shared::tile::MATERIAL`]; everything below is read from it.
     pub json: String,
     pub base: Option<String>,
     pub normal: Option<String>,
@@ -389,17 +370,17 @@ pub struct Material {
     pub coat_map: Option<String>,
     /// Strength and roughness of the clear coat.
     pub coat: [f32; 2],
-    /// The game mirrors the sky only in these.
     pub mirrors_sky: bool,
     pub opacity: Option<String>,
     pub color: [f32; 4],
     pub roughness: f32,
     pub metallic: f32,
-    pub alpha_ref: Option<f32>,
+    /// Below this opacity it is not drawn at all.
+    pub cutoff: Option<f32>,
     pub two_sided: bool,
     pub translucent: bool,
     pub emissive: bool,
-    pub ground: Option<String>,
+    pub surface: Option<String>,
     /// Colour, roughness and opacity variation laid over the maps at another scale.
     pub details: [Option<String>; 3],
     pub detail_strength: [f32; 3],
@@ -409,72 +390,34 @@ pub struct Material {
 impl Material {
     pub fn parse(name: &str, v: &Value) -> Result<Self> {
         let o = v.as_object().context("a material must be a JSON object")?;
-        let stage = o
-            .get("Stages")
-            .and_then(|s| s.get(0))
-            .cloned()
-            .unwrap_or_default();
-        let text = |key: &str| stage.get(key).and_then(Value::as_str).map(str::to_owned);
-        let number = |key: &str, or: f32| {
-            stage
-                .get(key)
-                .and_then(Value::as_f64)
-                .map_or(or, |v| v as f32)
-        };
-        let flag = |key: &str| {
-            o.get(key)
-                .is_some_and(|v| v.as_bool().unwrap_or(false) || v.as_str() == Some("1"))
-        };
-        let mut color = [1.0; 4];
-        if let Some(c) = stage.get("baseColorFactor").and_then(Value::as_array) {
-            for (to, from) in color.iter_mut().zip(c) {
-                *to = from.as_f64().unwrap_or(1.0) as f32;
-            }
-        }
-        color[3] *= number("opacityFactor", 1.0);
+        let text = |key: &str| o.get(key).and_then(Value::as_str).map(str::to_owned);
+        let number = |key: &str, or: f32| o.get(key).and_then(Value::as_f64).map_or(or, |v| v as f32);
+        let flag = |key: &str| o.get(key) == Some(&Value::Bool(true));
+        let nth = |key: &str, i: usize| o.get(key)?.get(i)?.as_f64();
+        let mut color = [0, 1, 2, 3].map(|i| nth("color", i).unwrap_or(1.0) as f32);
+        color[3] *= number("opacity", 1.0);
         Ok(Self {
             name: name.to_owned(),
             json: serde_json::to_string(v)?,
-            base: text("baseColorMap"),
-            normal: text("normalMap"),
-            roughness_map: text("roughnessMap"),
-            metallic_map: text("metallicMap"),
-            coat_map: text("clearCoatMap"),
-            coat: [
-                number("clearCoatFactor", 0.0),
-                number("clearCoatRoughnessFactor", 0.0),
-            ],
-            mirrors_sky: flag("dynamicCubemap") || o.get("cubemap").is_some_and(|c| c.is_string()),
-            opacity: text("opacityMap"),
+            base: text("color_map"),
+            normal: text("normal_map"),
+            roughness_map: text("roughness_map"),
+            metallic_map: text("metallic_map"),
+            coat_map: text("coat_map"),
+            coat: [number("coat", 0.0), number("coat_roughness", 0.0)],
+            mirrors_sky: flag("mirrors_sky"),
+            opacity: text("opacity_map"),
             color,
-            roughness: number("roughnessFactor", 1.0),
-            metallic: number("metallicFactor", 0.0),
-            alpha_ref: flag("alphaTest")
-                .then(|| o.get("alphaRef").and_then(Value::as_f64).unwrap_or(127.0) as f32 / 255.0),
-            two_sided: flag("doubleSided"),
-            translucent: flag("translucent"),
-            emissive: stage.get("emissive").is_some(),
-            ground: o
-                .get("groundType")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            details: [
-                text("detailMap"),
-                text("roughnessDetailMap"),
-                text("opacityDetailMap"),
-            ],
-            detail_strength: [
-                number("detailBaseColorMapStrength", 1.0),
-                number("detailRoughnessMapStrength", 1.0),
-                number("detailOpacityMapStrength", 1.0),
-            ],
-            detail_scale: [0, 1].map(|i| {
-                stage
-                    .get("detailScale")
-                    .and_then(|s| s.get(i))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0) as f32
-            }),
+            roughness: number("roughness", 1.0),
+            metallic: number("metallic", 0.0),
+            cutoff: o.contains_key("cutoff").then(|| number("cutoff", 127.0) / 255.0),
+            two_sided: flag("two_sided"),
+            translucent: o.contains_key("blend"),
+            emissive: flag("glow"),
+            surface: text("surface"),
+            details: ["detail_color_map", "detail_roughness_map", "detail_opacity_map"].map(text),
+            detail_strength: ["detail_color_strength", "detail_roughness_strength", "detail_opacity_strength"].map(|k| number(k, 1.0)),
+            detail_scale: [0, 1].map(|i| nth("detail_scale", i).unwrap_or(1.0) as f32),
         })
     }
 }
@@ -490,7 +433,7 @@ pub struct Change {
     pub objects: Vec<Edit<u64, Object>>,
     pub shapes: Vec<Edit<Arc<str>, Shape>>,
     pub materials: Vec<Edit<Arc<str>, Material>>,
-    pub files: Vec<Edit<Arc<str>, LevelFile>>,
+    pub files: Vec<Edit<Arc<str>, MapFile>>,
 }
 
 impl Change {
@@ -516,7 +459,7 @@ impl Change {
         }
         for (_, b, a) in &self.files {
             *counts
-                .entry(format!("level files {}", word(b, a)))
+                .entry(format!("files {}", word(b, a)))
                 .or_default() += 1;
         }
         counts
@@ -533,16 +476,15 @@ pub struct Draft {
     pub objects: Vec<(u64, Option<Object>)>,
     pub shapes: Vec<(Arc<str>, Option<Shape>)>,
     pub materials: Vec<(Arc<str>, Option<Material>)>,
-    pub files: Vec<(Arc<str>, Option<LevelFile>)>,
+    pub files: Vec<(Arc<str>, Option<MapFile>)>,
 }
 
 #[derive(Default)]
 pub struct World {
-    pub level: String,
     pub objects: BTreeMap<u64, Arc<Object>>,
     pub shapes: HashMap<Arc<str>, Arc<Shape>>,
     pub materials: BTreeMap<Arc<str>, Arc<Material>>,
-    pub files: LevelFiles,
+    pub files: MapFiles,
     pub history: Vec<Arc<Change>>,
     pub rev: u64,
     pub next_id: u64,
@@ -552,6 +494,10 @@ pub struct World {
     pub open: Option<BTreeSet<Place>>,
     /// Those that they changed since the tile was fetched or published.
     pub touched: BTreeSet<Place>,
+    /// Tiles in which nobody can work with this program, as far as the server was asked.
+    pub locks: BTreeMap<Place, Lock>,
+    /// What came with the tiles that this program keeps but does not read.
+    pub plans: BTreeMap<Place, Plans>,
     /// How many times a save put shapes elsewhere, which is no change of the map.
     pub moves: u64,
     pub near: Near,
@@ -575,7 +521,6 @@ impl World {
     /// A copy of the lists without the history: work that takes long reads this, so that nobody waits for it.
     pub fn frozen(&self) -> Self {
         Self {
-            level: self.level.clone(),
             objects: self.objects.clone(),
             shapes: self.shapes.clone(),
             materials: self.materials.clone(),
@@ -586,6 +531,8 @@ impl World {
             undo_bytes: self.undo_bytes,
             open: self.open.clone(),
             touched: self.touched.clone(),
+            locks: self.locks.clone(),
+            plans: self.plans.clone(),
             moves: self.moves,
             near: Near::default(),
         }
@@ -779,7 +726,7 @@ impl World {
         if let Some((k, ..)) = change
             .files
             .iter()
-            .find(|(k, _, a)| !same(self.files.get(k), a.as_ref(), LevelFile::eq))
+            .find(|(k, _, a)| !same(self.files.get(k), a.as_ref(), MapFile::eq))
         {
             let touches = |c: &&Arc<Change>| c.files.iter().any(|(name, ..)| name == k);
             let last = self.history.iter().rfind(touches).unwrap_or(&change);
@@ -870,63 +817,17 @@ impl World {
             );
             return ((a + b) / 2.0, (b - a).length() / 2.0);
         }
-        let extent = match &*o.class {
-            "WaterBlock" => o.scale.map_or(0.0, |s| (s[0].hypot(s[1]) / 2.0) as f32),
+        let extent = match o.kind {
+            Kind::Water => o.scale.map_or(0.0, |s| (s[0].hypot(s[1]) / 2.0) as f32),
             _ => 0.5,
         };
         (o.position(), extent)
-    }
-
-    /// Slots of the game's 8192: one per material per model that is placed.
-    pub fn slots(&self) -> usize {
-        let mut used: Vec<&Arc<str>> = self
-            .objects
-            .values()
-            .filter_map(|o| o.shape.as_ref())
-            .collect();
-        used.sort_unstable();
-        used.dedup();
-        used.iter()
-            .filter_map(|s| self.shapes.get(*s))
-            .map(|s| s.materials().len())
-            .sum()
-    }
-
-    /// `/levels/<level>/a/b` -> `a/b`; None for files of the game itself, and for anything that leads out of the level:
-    /// materials come from agents, and what they name is read from disk.
-    pub fn local_path<'a>(&self, path: &'a str) -> Option<&'a str> {
-        let rest = path.trim_start_matches('/');
-        let local = match rest.strip_prefix("levels/") {
-            Some(rest) => rest.strip_prefix(self.level.as_str())?.strip_prefix('/')?,
-            None => (!path.starts_with('/')).then_some(path)?,
-        };
-        let out = local.starts_with('/') || local.split('/').any(|p| p == "..");
-        (!out).then_some(local)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_path_of_the_level_never_leads_out_of_it() {
-        let w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
-        assert_eq!(w.local_path("/levels/l/art/a.png"), Some("art/a.png"));
-        assert_eq!(w.local_path("art/a.png"), Some("art/a.png"));
-        for out in [
-            "/levels/l/../../secret.png",
-            "/levels/l//etc/secret.png",
-            "../secret.png",
-            "art/../../secret.png",
-            "/etc/secret.png",
-        ] {
-            assert_eq!(w.local_path(out), None, "{out}");
-        }
-    }
 
     #[test]
     fn undo_keeps_no_more_old_geometry_than_allowed() {
@@ -938,7 +839,7 @@ mod tests {
                 };
                 3
             ];
-            Shape::new("s".into(), vec![], v, vec![0, 1, 2], false, None, None)
+            Shape::new("s".into(), vec![], v, vec![0, 1, 2], None)
         };
         // Each version is 84 bytes: the one in the map is free, two old ones fit.
         let mut w = World {
@@ -973,7 +874,7 @@ mod tests {
     fn lamp(x: f64) -> Object {
         Object {
             id: 0,
-            class: "TSStatic".into(),
+            kind: Kind::Model,
             group: "g".into(),
             name: String::new(),
             pos: [x, 0., 0.],

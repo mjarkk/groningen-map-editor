@@ -26,7 +26,7 @@ use crate::labels;
 use crate::mcp::Served;
 use crate::online::color_of;
 use crate::overlay;
-use crate::render::{Camera, Flat, Line, Mode, Picture, View, game_runs};
+use crate::render::{Camera, Flat, Line, Mode, Picture, View};
 use crate::session::{Agent, Eyes, Session};
 use crate::update::{self, State};
 use shared::grid::Tile;
@@ -330,7 +330,6 @@ pub(crate) fn sign_of(a: &Agent) -> (IconName, String) {
         "measuring heights" => sign(IconName::Ruler, "Measuring heights"),
         "checking" => sign(IconName::ListChecks, "Checking for faults"),
         "reading history" => sign(IconName::ScrollText, "Reading the history"),
-        "exporting" => sign(IconName::Upload, "Exporting"),
         "reading feedback" => sign(IconName::MessageSquare, "Reading feedback"),
         "leaving feedback" => sign(IconName::MessageSquarePlus, "Leaving feedback"),
         "project" => sign(IconName::FolderOpen, "Working on the project"),
@@ -479,7 +478,7 @@ impl Editor {
                     }
                     this.see_others(cx);
                     let changed = if this.map_shown() {
-                        this.key().is_some_and(|k| this.wants(&k))
+                        this.key().is_some_and(|k| this.drawn.as_ref() != Some(&k))
                     } else {
                         let news = this.news();
                         let changed = news != this.news;
@@ -541,7 +540,7 @@ impl Editor {
             bordered: true,
             pinned: true,
             note: feedback::Note::new(window, cx),
-            mode: Mode::Game,
+            mode: Mode::Full,
             follow: None,
             thumbs: HashMap::new(),
             others_see: HashMap::new(),
@@ -661,28 +660,6 @@ impl Editor {
         self.follow = None;
     }
 
-    fn pick_new(
-        &mut self,
-        name: String,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
-    ) {
-        let start = crate::library::home().unwrap_or_default();
-        let answer = cx.prompt_for_new_path(&start, Some(&name));
-        cx.spawn(async move |this, cx| {
-            let picked = answer.await;
-            this.update(cx, |this, cx| match picked {
-                Ok(Ok(Some(path))) => then(this, path, cx),
-                Ok(Err(e)) => this
-                    .session
-                    .say(format!("Cannot show the file window: {e:#}")),
-                _ => {}
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn moving(&self) -> bool {
         self.drag.is_some()
             || !self.keys.is_empty()
@@ -743,20 +720,8 @@ impl Editor {
         })
     }
 
-    /// Beside the running game only what the person does themselves gives a new picture, not the work of the agents.
-    fn wants(&self, key: &Key) -> bool {
-        let Some(drawn) = &self.drawn else {
-            return true;
-        };
-        let by_person = |k: &Key| (k.camera, k.width, k.height, k.show, k.mode, k.feedback, k.spot);
-        match by_person(drawn) == by_person(key) && drawn.world == key.world {
-            true => drawn != key && !game_runs(),
-            false => true,
-        }
-    }
-
     fn request_picture(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.key().filter(|k| !self.waiting && self.wants(k)) else {
+        let Some(key) = self.key().filter(|k| !self.waiting && self.drawn.as_ref() != Some(k)) else {
             return;
         };
         let Ok(world) = self.session.world() else {
@@ -1358,14 +1323,14 @@ impl Editor {
             let of = (camera, version);
             (self.others_see.get(&a.name).map(|s| s.of) != Some(of)).then_some((a.name, of))
         });
-        let Some((name, of)) = next.filter(|_| !game_runs()) else {
+        let Some((name, of)) = next else {
             return;
         };
         let view = View {
             camera: of.0,
             width: SIZE.0,
             height: SIZE.1,
-            mode: Mode::Game,
+            mode: Mode::Full,
             marked: vec![],
             lines: vec![],
             flats: vec![],
@@ -1625,7 +1590,7 @@ impl Editor {
             4 => self.bordered = on,
             5 => self.pinned = on,
             6 => self.lights = on,
-            _ => self.mode = if on { Mode::Collision } else { Mode::Game },
+            _ => self.mode = if on { Mode::Collision } else { Mode::Full },
         }
         cx.notify();
     }

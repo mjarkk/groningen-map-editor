@@ -17,9 +17,11 @@ use shared::province;
 use crate::api::{Answer, Content, Fault};
 use crate::app::{App, Token};
 use crate::blobs;
+use crate::convert::{self, Trouble};
 use crate::days;
 use crate::db::Text;
 use crate::ground;
+use crate::lists;
 use crate::people::Caller;
 use crate::storage::AT_ONCE;
 
@@ -27,10 +29,12 @@ pub const MOST_TILES: usize = 100;
 pub const LONGEST_NOTE: usize = 500;
 
 const STATE: &str = "
-SELECT t.tile, v.version, v.manifest, b.size, v.by, v.at, v.note, c.by, c.since, c.until, c.note
+SELECT t.tile, v.version, v.manifest, b.size, v.by, v.at, v.note, c.by, c.since, c.until, c.note, o.converted_from,
+    v.manifest IS NOT NULL AND NOT EXISTS (SELECT 1 FROM current_lists WHERE manifest = v.manifest)
 FROM (SELECT tile FROM versions UNION SELECT tile FROM claims WHERE until > ?1) t
 LEFT JOIN versions v ON v.tile = t.tile AND v.version = (SELECT MAX(version) FROM versions WHERE tile = t.tile)
 LEFT JOIN blobs b ON b.sha256 = v.manifest
+LEFT JOIN conversions o ON o.tile = v.tile AND o.version = v.version
 LEFT JOIN claims c ON c.tile = t.tile AND c.until > ?1";
 
 fn state_of(row: &Row) -> rusqlite::Result<TileState> {
@@ -60,6 +64,9 @@ fn state_of(row: &Row) -> rusqlite::Result<TileState> {
         at: row.get(5)?,
         note: row.get(6)?,
         claim,
+        converted_from: row.get(11)?,
+        unconverted: row.get(12)?,
+        problem: None,
     })
 }
 
@@ -76,6 +83,9 @@ fn state(tx: &Transaction, tile: Place, now: u64) -> rusqlite::Result<TileState>
         at: None,
         note: None,
         claim: None,
+        converted_from: None,
+        unconverted: false,
+        problem: None,
     }))
 }
 
@@ -122,14 +132,39 @@ fn only_admins_for_base(caller: &Caller, tiles: &[Place]) -> Result<(), Fault> {
     Ok(())
 }
 
+/// Why nobody can claim or publish a tile now.
+fn unconverted(app: &App, tile: &TileState) -> Option<Fault> {
+    let list = tile.manifest.as_ref().filter(|_| tile.unconverted)?;
+    let id = tile.id;
+    Some(Fault::not_allowed(
+        match app.problems.of(&list.sha256) {
+            None => format!(
+                "{id} is still in the format of before. The server is converting all tiles by itself. Until that is done you can look at this \
+                 one, but not claim or publish it. Try again in some minutes, or work on another tile."
+            ),
+            Some(_) => format!(
+                "{id} is still in the format of before, and the server could not convert it. You can look at it, but nobody can claim or publish \
+                 it until an admin solves that. Work on another tile."
+            ),
+        },
+    ))
+}
+
 pub async fn list(State(app): State<App>, token: Token) -> Answer<Tiles> {
     let share = app.clone();
-    app.change_as(token, Role::Viewer, move |tx, _, now| {
+    app.change_as(token, Role::Viewer, move |tx, caller, now| {
         share.ends.settle(tx, now)?;
         let mut rows = tx.prepare(STATE)?;
         let mut tiles: Vec<TileState> =
             rows.query_map([now], state_of)?.collect::<Result<_, _>>()?;
         tiles.sort_by_key(|t| t.id);
+        for t in tiles.iter_mut().filter(|t| t.unconverted) {
+            let why = t.manifest.as_ref().and_then(|m| share.problems.of(&m.sha256));
+            t.problem = why.map(|why| match caller.is_admin() {
+                true => why,
+                false => "an admin can see why, on the page of the server".into(),
+            });
+        }
         Ok(Json(Tiles {
             area: province::AROUND,
             rows: province::ROWS.to_vec(),
@@ -148,8 +183,9 @@ pub async fn versions(
     let tile: Place = tile.parse().map_err(Fault::bad_request)?;
     app.change_as(token, Role::Viewer, move |tx, _, _| {
         let mut rows = tx.prepare(
-            "SELECT version, manifest, size, by, at, note, restored_from
-             FROM versions JOIN blobs ON sha256 = manifest WHERE tile = ? ORDER BY version DESC",
+            "SELECT version, manifest, size, by, at, note, restored_from, converted_from
+             FROM versions JOIN blobs ON sha256 = manifest LEFT JOIN conversions USING (tile, version)
+             WHERE tile = ? ORDER BY version DESC",
         )?;
         let version = |row: &Row| {
             Ok(Version {
@@ -162,6 +198,7 @@ pub async fn versions(
                 at: row.get(4)?,
                 note: row.get(5)?,
                 restored_from: row.get(6)?,
+                converted_from: row.get(7)?,
             })
         };
         let versions = rows
@@ -188,6 +225,9 @@ pub async fn claim(
         let (mut taken, mut outside, mut new) = (Vec::new(), Vec::new(), Vec::new());
         for tile in &tiles {
             let known = state(tx, *tile, now)?;
+            if let Some(fault) = unconverted(&share, &known) {
+                return Err(fault);
+            }
             match known.claim {
                 Some(claim) if claim.by != caller.name => taken.push(claim),
                 Some(_) => {}
@@ -290,6 +330,9 @@ fn may_publish(
     let mut base = None;
     for new in tiles {
         let state = state(tx, new.tile, now)?;
+        if let Some(fault) = unconverted(app, &state) {
+            return Err(fault);
+        }
         let is_base = new.tile == Place::Base;
         match (&state.claim, &state.manifest) {
             (Some(claim), _) if claim.by == caller.name && (!is_base || caller.is_admin()) => {}
@@ -369,6 +412,7 @@ pub async fn publish(
         })
         .await?;
     verify(&app, token, unverified).await?;
+    lists::only_current(&app, &tiles).await?;
     if let Some(base) = &base {
         ground::only_that_leaves(&app, &base.sha256, &tiles).await?;
     }
@@ -388,6 +432,7 @@ pub async fn publish(
                     "INSERT INTO versions (tile, version, manifest, by, at, note) VALUES (?, ?, ?, ?, ?, ?)",
                     params![Text(&new.tile), new.base + 1, Text(&new.manifest), caller.name, now, note],
                 )?;
+                convert::is_current(tx, &new.manifest)?;
                 for sha in needs(new).collect::<BTreeSet<_>>() {
                     tx.execute(
                         "INSERT INTO version_blobs (tile, version, sha256) VALUES (?, ?, ?)",
@@ -447,51 +492,78 @@ async fn verify(app: &App, token: Token, blobs: Vec<Blob>) -> Result<(), Fault> 
     }
 }
 
+fn list_of(tx: &Transaction, tile: Place, version: u32) -> Result<Sha, Fault> {
+    let found = tx.query_row(
+        "SELECT manifest FROM versions WHERE tile = ? AND version = ?",
+        params![Text(&tile), version],
+        |row| Ok(row.get::<_, Text<Sha>>(0)?.0),
+    );
+    found
+        .optional()?
+        .ok_or_else(|| Fault::not_found(format!("{tile} has no version {version}.")))
+}
+
+fn may_restore(app: &App, tx: &Transaction, caller: &Caller, tile: Place, version: u32, now: u64) -> Result<TileState, Fault> {
+    app.ends.settle(tx, now)?;
+    let mut current = state(tx, tile, now)?;
+    if let Some(claim) = current.claim.take_if(|c| c.by != caller.name) {
+        let error = format!("{} works on {tile}. End that claim first.", claim.by);
+        return Err(Fault::new(Code::Taken, error).taken(vec![claim]));
+    }
+    if version == current.version || Some(version) == current.converted_from {
+        return Err(Fault::bad_request(format!(
+            "Version {version} is the current one of {tile}."
+        )));
+    }
+    Ok(current)
+}
+
 pub async fn restore(
     State(app): State<App>,
     token: Token,
     Content(Restore { tile, version }): Content<Restore>,
 ) -> Answer<Restored> {
     let share = app.clone();
+    let before = app
+        .change_as(token, Role::Admin, move |tx, caller, now| {
+            let list = list_of(tx, tile, version)?;
+            may_restore(&share, tx, caller, tile, version, now)?;
+            Ok(list)
+        })
+        .await?;
+    let list = match convert::current(&app, tile, &before).await {
+        Ok((list, left)) => {
+            if !left.meaningless.is_empty() {
+                println!("converted version {version} of {tile} to restore it");
+            }
+            list
+        }
+        Err(Trouble::Later(fault)) => return Err(*fault),
+        Err(Trouble::Content(reason)) => {
+            return Err(Fault::bad_request(format!(
+                "Version {version} of {tile} is in the format of before and cannot be converted: {reason}."
+            )));
+        }
+    };
+
+    let share = app.clone();
     let restored = app
         .change_as(token, Role::Admin, move |tx, caller, now| {
-            share.ends.settle(tx, now)?;
-            let current = state(tx, tile, now)?;
-            if let Some(claim) = current.claim.filter(|c| c.by != caller.name) {
-                let error = format!("{} works on {tile}. End that claim first.", claim.by);
-                return Err(Fault::new(Code::Taken, error).taken(vec![claim]));
-            }
-            let old = params![Text(&tile), version];
-            let manifest = tx
-                .query_row(
-                    "SELECT manifest FROM versions WHERE tile = ? AND version = ?",
-                    old,
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| Fault::not_found(format!("{tile} has no version {version}.")))?;
-            if version == current.version {
-                return Err(Fault::bad_request(format!(
-                    "Version {version} is the current one of {tile}."
-                )));
-            }
+            let new = may_restore(&share, tx, caller, tile, version, now)?.version + 1;
             tx.execute(
                 "INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)",
                 params![
                     Text(&tile),
-                    current.version + 1,
-                    manifest,
+                    new,
+                    Text(&list),
                     caller.name,
                     now,
                     format!("Back to version {version}"),
                     version
                 ],
             )?;
-            tx.execute(
-                "INSERT INTO version_blobs (tile, version, sha256)
-                 SELECT tile, ?3, sha256 FROM version_blobs WHERE tile = ?1 AND version = ?2",
-                params![Text(&tile), version, current.version + 1],
-            )?;
+            convert::copy_files(tx, (tile, version), new, &list)?;
+            convert::is_current(tx, &list)?;
             println!("{} restored version {version} of {tile}", caller.name);
             Ok(Restored {
                 tile: state(tx, tile, now)?,

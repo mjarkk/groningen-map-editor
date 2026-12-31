@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::geom::inside;
 use crate::model::{Change, Object, Shape, World};
+use shared::tile;
 
 /// Metres.
 pub const CELL: f32 = 0.5;
@@ -29,7 +30,7 @@ pub enum Kind {
 pub struct Difference {
     pub id: u64,
     pub kind: Kind,
-    pub class: Arc<str>,
+    pub what: tile::Kind,
     pub group: Arc<str>,
     pub shape: Option<Arc<str>>,
     /// Where it is now, or was when it is gone.
@@ -196,7 +197,7 @@ pub fn since(
         Some(Difference {
             id: *id,
             kind,
-            class: o.class.clone(),
+            what: o.kind,
             group: o.group.clone(),
             shape: o.shape.clone(),
             pos: o.pos,

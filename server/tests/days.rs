@@ -45,18 +45,19 @@ async fn an_upload_counts_once_and_a_download_every_time() {
     bench.claim(&kim, &[A]).await.good::<Claims>();
     assert_eq!(days(&bench, "kim").await, []);
 
-    bench.store(&kim, &[b"manifest", b"pack"]).await;
+    bench.store(&kim, &[&list("manifest"), b"pack"]).await;
     let pack = json!({"note": "", "tiles": [
-        {"tile": A, "base": 0, "manifest": blob(b"manifest").sha256, "blobs": [blob(b"pack").sha256]},
+        {"tile": A, "base": 0, "manifest": blob(&list("manifest")).sha256, "blobs": [blob(b"pack").sha256]},
     ]});
     bench.post(&kim, "/publish", pack).await.good::<Published>();
-    assert_eq!(days(&bench, "kim").await, [(0, 0, 12)]);
+    let (first, second) = (list("manifest").len() as u64 + 4, list("new").len() as u64);
+    assert_eq!(days(&bench, "kim").await, [(0, 0, first)]);
 
     // What is in the storage already is not sent again.
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"manifest", b"new"]).await;
-    bench.publish(&kim, &[(A, 1, b"new")]).await.good::<Published>();
-    assert_eq!(days(&bench, "kim").await, [(0, 0, 15)]);
+    bench.store(&kim, &[&list("manifest"), &list("new")]).await;
+    bench.publish(&kim, &[(A, 1, &list("new"))]).await.good::<Published>();
+    assert_eq!(days(&bench, "kim").await, [(0, 0, first + second)]);
 
     for _ in 0..2 {
         download(&bench, &look, b"pack").await.good::<Downloads>();
@@ -64,7 +65,7 @@ async fn an_upload_counts_once_and_a_download_every_time() {
     download(&bench, &look, b"unknown").await.refused(404, "not_found");
     download(&bench, OWNER, b"pack").await.good::<Downloads>();
     assert_eq!(days(&bench, "look").await, [(0, 8, 0)]);
-    assert_eq!(days(&bench, "kim").await, [(0, 0, 15)]);
+    assert_eq!(days(&bench, "kim").await, [(0, 0, first + second)]);
 }
 
 #[tokio::test]
@@ -85,20 +86,25 @@ async fn the_last_three_days_with_work_are_given() {
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
     bench.store(&kim, &[b"pack"]).await;
-    bench.publish(&kim, &[(A, 0, b"pack")]).await.good::<Published>();
+    let pack = json!({"note": "", "tiles": [
+        {"tile": A, "base": 0, "manifest": blob(&list("a")).sha256, "blobs": [blob(b"pack").sha256]},
+    ]});
+    bench.store(&kim, &[&list("a")]).await;
+    bench.post(&kim, "/publish", pack).await.good::<Published>();
+    let sent = list("a").len() as u64 + 4;
 
     // Looking at the page, or an open editor in which nobody works, is no activity.
     bench.wait(DAY);
     bench.get(&kim, "/tiles").await.good::<Value>();
     work(&bench, &kim, HOUR).await;
-    assert_eq!(days(&bench, "kim").await, [(0, 0, 4)]);
+    assert_eq!(days(&bench, "kim").await, [(0, 0, sent)]);
 
     bench.wait(DAY);
     work(&bench, &kim, 2).await;
     bench.wait(5 * DAY);
     download(&bench, &kim, b"pack").await.good::<Downloads>();
     work(&bench, &kim, 2).await;
-    assert_eq!(days(&bench, "kim").await, [(7, 4, 0), (2, 0, 0), (0, 0, 4)]);
+    assert_eq!(days(&bench, "kim").await, [(7, 4, 0), (2, 0, 0), (0, 0, sent)]);
     bench.wait(DAY);
     work(&bench, &kim, 2).await;
     assert_eq!(days(&bench, "kim").await, [(8, 0, 0), (7, 4, 0), (2, 0, 0)]);
@@ -126,13 +132,13 @@ async fn every_tile_of_a_publication_is_an_update_and_a_restored_one_is_not() {
         bench.store(&kim, &contents).await;
         bench.publish(&kim, tiles).await.good::<Published>();
     };
-    publish(&[(A, 0, b"a"), (B, 0, b"b")]).await;
+    publish(&[(A, 0, &list("a")), (B, 0, &list("b"))]).await;
     bench.wait(DAY);
-    publish(&[(A, 1, b"c")]).await;
+    publish(&[(A, 1, &list("c"))]).await;
     // Nothing new is sent, and it is an update all the same.
-    publish(&[(A, 2, b"a")]).await;
+    publish(&[(A, 2, &list("a"))]).await;
 
-    download(&bench, &ada, b"a").await.good::<Downloads>();
+    download(&bench, &ada, &list("a")).await.good::<Downloads>();
     let wish = json!({"tile": A, "version": 2});
     bench.post(&ada, "/restore", wish).await.good::<Restored>();
     assert_eq!(published(&bench, "kim").await, [2, 2]);

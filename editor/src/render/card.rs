@@ -1,4 +1,4 @@
-//! The graphics card and its memory. The desktop, the game and any number of copies of this program share one card, and a full one
+//! The graphics card and its memory. The desktop, other programs and any number of copies of this program share one card, and a full one
 //! freezes the whole desktop. So every program looks at what is really free before it loads something.
 
 use std::fs::{self, File};
@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use parking_lot::Mutex;
 
 use crate::system::is_running;
 
@@ -28,8 +27,6 @@ const STEPS: [(u64, u64); 4] = [
 /// From here on nothing has to go soon.
 pub const PLENTY: u64 = 2250 * MB;
 const MOST_SERVER: u64 = 900 * MB;
-/// The window while the game runs; servers get nothing then.
-const MOST_BESIDE_GAME: u64 = 450 * MB;
 /// With this the window still draws most of what it shows, with coarser textures.
 const LEAST: u64 = 350 * MB;
 
@@ -172,48 +169,6 @@ fn only_processor() -> Result<()> {
     Ok(())
 }
 
-/// Is BeamNG running? Looked up at most every two seconds.
-pub fn game_runs() -> bool {
-    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let look = || programs().iter().any(|p| p.starts_with("BeamNG"));
-    let mut last = LAST.lock();
-    let Some((at, runs)) = *last else {
-        let runs = look();
-        *last = Some((Instant::now(), runs));
-        return runs;
-    };
-    match at.elapsed().as_secs() {
-        0..2 => runs,
-        // It takes some milliseconds, which shows while somebody moves through the map. So the next one who asks gets the answer.
-        2..10 => {
-            *last = Some((Instant::now(), runs));
-            std::thread::spawn(move || {
-                let runs = look();
-                *LAST.lock() = Some((Instant::now(), runs));
-            });
-            runs
-        }
-        _ => {
-            let runs = look();
-            *last = Some((Instant::now(), runs));
-            runs
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-use super::macos::programs;
-
-#[cfg(windows)]
-use crate::system::programs;
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn programs() -> Vec<String> {
-    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
-    all.filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
-        .collect()
-}
-
 /// How much this program may take.
 pub struct Share {
     role: Role,
@@ -303,7 +258,7 @@ impl Share {
     /// Bytes this program may have in all.
     pub fn allowed(&self, now: Option<Memory>) -> u64 {
         let most = self.most.unwrap_or(u64::MAX);
-        allowed(self.role, now, game_runs()).min(most)
+        allowed(self.role, now).min(most)
     }
 }
 
@@ -313,17 +268,14 @@ impl Drop for Share {
     }
 }
 
-fn allowed(role: Role, now: Option<Memory>, beside_game: bool) -> u64 {
-    let (reserve, most) = match (role, beside_game) {
-        (Role::Window, false) => {
+fn allowed(role: Role, now: Option<Memory>) -> u64 {
+    let (reserve, most) = match role {
+        Role::Window => {
             let have = now.map_or(u64::MAX, |n| n.ours + n.free);
             let step = STEPS.iter().find(|(take, leave)| have >= take + leave);
             (RESERVE_WINDOW, step.unwrap_or(&STEPS[3]).0)
         }
-        // The game fills the card as far as it likes; what it leaves is not for this program.
-        (Role::Window, true) => (RESERVE_WINDOW, MOST_BESIDE_GAME),
-        (Role::Server, true) => return 0,
-        (Role::Server, false) => (RESERVE_SERVER, MOST_SERVER),
+        Role::Server => (RESERVE_SERVER, MOST_SERVER),
     };
     let Some(now) = now else { return most };
     let have = now.ours + now.free;
@@ -350,18 +302,16 @@ mod tests {
             })
         };
         let (window, server) = (Role::Window, Role::Server);
-        assert_eq!(allowed(window, card(9000, 0), false), 3000 * MB);
-        assert_eq!(allowed(window, card(4000, 3000), false), 3000 * MB);
-        assert_eq!(allowed(window, card(6900, 0), false), 2250 * MB);
-        assert_eq!(allowed(window, card(2000, 2000), false), 1500 * MB);
-        assert_eq!(allowed(window, card(2600, 0), false), 600 * MB);
-        assert_eq!(allowed(server, card(9000, 0), false), MOST_SERVER);
+        assert_eq!(allowed(window, card(9000, 0)), 3000 * MB);
+        assert_eq!(allowed(window, card(4000, 3000)), 3000 * MB);
+        assert_eq!(allowed(window, card(6900, 0)), 2250 * MB);
+        assert_eq!(allowed(window, card(2000, 2000)), 1500 * MB);
+        assert_eq!(allowed(window, card(2600, 0)), 600 * MB);
+        assert_eq!(allowed(server, card(9000, 0)), MOST_SERVER);
         // Too little for everybody: what a server has must go, the window goes on with little.
-        assert_eq!(allowed(server, card(1200, 600), false), 0);
-        assert_eq!(allowed(window, card(1200, 600), false), LEAST);
-        assert_eq!(allowed(window, card(300, 100), false), 0);
-        assert_eq!(allowed(server, card(2600, 600), false), 200 * MB);
-        assert_eq!(allowed(server, card(9000, 0), true), 0);
-        assert_eq!(allowed(window, card(9000, 0), true), MOST_BESIDE_GAME);
+        assert_eq!(allowed(server, card(1200, 600)), 0);
+        assert_eq!(allowed(window, card(1200, 600)), LEAST);
+        assert_eq!(allowed(window, card(300, 100)), 0);
+        assert_eq!(allowed(server, card(2600, 600)), 200 * MB);
     }
 }

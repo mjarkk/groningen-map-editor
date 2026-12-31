@@ -1,4 +1,4 @@
-//! Where one car can park: `parkingSpots` in `city.sites.json`, one of the files of the level (see `files`).
+//! Where one car can park: a list in `parking.json`, one of the files of the map (see `files`).
 
 use std::sync::Arc;
 
@@ -6,11 +6,9 @@ use glam::{Quat, Vec3};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::Value;
+use shared::tile::PARKING;
 
 use crate::model::World;
-
-pub const FILE: &str = "city.sites.json";
-pub const LIST: &str = "parkingSpots";
 
 /// Corners on the ground, in order around the place.
 pub type Outline = [Vec3; 4];
@@ -18,16 +16,18 @@ pub type Outline = [Vec3; 4];
 #[derive(Deserialize)]
 struct Spot {
     pos: [f32; 3],
-    rot: [f32; 4],
-    scl: [f32; 3],
+    /// Metres across, along and up.
+    size: [f32; 3],
+    /// Degrees counterclockwise, seen from above. At 0 its length runs north.
+    #[serde(default)]
+    yaw: f32,
 }
 
 impl Spot {
     fn outline(&self) -> Option<Outline> {
-        // The file has the inverse of the rotation from the place to the world.
-        let turn = Quat::from_array(self.rot).normalize().inverse();
-        let side = turn * Vec3::X * self.scl[0] / 2.0;
-        let ahead = turn * Vec3::Y * self.scl[1] / 2.0;
+        let turn = Quat::from_rotation_z(self.yaw.to_radians());
+        let side = turn * Vec3::X * self.size[0] / 2.0;
+        let ahead = turn * Vec3::Y * self.size[1] / 2.0;
         let middle = Vec3::from(self.pos);
         let corners = [-side - ahead, side - ahead, side + ahead, ahead - side].map(|v| middle + v);
         corners.iter().all(|c| c.is_finite()).then_some(corners)
@@ -35,12 +35,7 @@ impl Spot {
 }
 
 fn read(bytes: &[u8]) -> Vec<Outline> {
-    let Ok(mut all) = serde_json::from_slice::<Value>(bytes) else {
-        return vec![];
-    };
-    let Some(Value::Array(spots)) = all.get_mut(LIST).map(Value::take) else {
-        return vec![];
-    };
+    let spots: Vec<Value> = serde_json::from_slice(bytes).unwrap_or_default();
     let spots = spots.into_iter().filter_map(|v| serde_json::from_value::<Spot>(v).ok());
     spots.filter_map(|s| s.outline()).collect()
 }
@@ -49,7 +44,7 @@ fn read(bytes: &[u8]) -> Vec<Outline> {
 pub fn outlines(world: &World) -> Arc<Vec<Outline>> {
     /// The window asks for every picture, and the file has some MB.
     static LAST: Mutex<Option<(String, Arc<Vec<Outline>>)>> = Mutex::new(None);
-    let Some(file) = world.files.get(FILE) else {
+    let Some(file) = world.files.get(PARKING) else {
         return Arc::default();
     };
     let version = file.version();
@@ -71,12 +66,8 @@ mod tests {
 
     #[test]
     fn places_are_turned_as_the_rules_say() {
-        let spot = |degrees: f32| {
-            let (s, c) = (degrees.to_radians() / 2.0).sin_cos();
-            json!({"pos": [10, 20, 3], "rot": [0, 0, -s, c], "scl": [2, 6, 3]})
-        };
-        let file = json!({LIST: [spot(0.0), spot(30.0)]});
-        let all = read(file.to_string().as_bytes());
+        let spot = |yaw: f32| json!({"pos": [10, 20, 3], "size": [2, 6, 3], "yaw": yaw});
+        let all = read(json!([spot(0.0), spot(30.0)]).to_string().as_bytes());
         let ahead = |o: &Outline| ((o[2] + o[3]) / 2.0 - (o[0] + o[1]) / 2.0) / 6.0;
         assert!(ahead(&all[0]).distance(Vec3::Y) < 1e-4, "its length runs north");
         let turned = Vec3::new(-0.5, 0.75_f32.sqrt(), 0.0);
@@ -88,16 +79,14 @@ mod tests {
 
     #[test]
     fn what_is_no_place_is_left_out() {
-        let good = json!({"pos": [0, 0, 0], "rot": [0, 0, 0, 1], "scl": [2.4, 5.2, 3]});
-        let file = json!({LIST: [
-            good,
+        let file = json!([
+            {"pos": [0, 0, 0], "size": [2.4, 5.2, 3]},
             {"pos": [0, 0, 0]},
             "x",
-            {"pos": [1e300, 0, 0], "rot": [0, 0, 0, 1], "scl": [2.4, 5.2, 3]},
-            {"pos": [0, 0, 0], "rot": [0, 0, 0, 0], "scl": [2.4, 5.2, 3]},
-        ]});
+            {"pos": [1e300, 0, 0], "size": [2.4, 5.2, 3]},
+        ]);
         assert_eq!(read(file.to_string().as_bytes()).len(), 1);
-        assert!(read(b"[]").is_empty());
-        assert!(read(b"{").is_empty());
+        assert!(read(b"{}").is_empty());
+        assert!(read(b"[").is_empty());
     }
 }

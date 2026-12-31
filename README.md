@@ -10,14 +10,14 @@ computer, and publish a new version, which ends the claim.
 | ![The Groninger Museum in the canal, with the old city behind it](docs/museum.jpg) | ![The football stadium and the two towers beside it, at the water](docs/stadium.jpg) |
 
 It began as a map for [BeamNG.drive](https://www.beamng.com), made in [Agentic BeamNG Maps](https://github.com/mjarkk/abm), and the editor began as a copy of that
-program. How the larger map gets back into the game is for later.
+program. Now it is a map of its own, in a format of its own.
 
 | Folder | |
 |---|---|
 | `editor/` | The desktop program (Rust, [GPUI](https://www.gpui.rs), wgpu): look around in the map, and let agents edit it over MCP |
 | `server/` | Who may do what, claims and versions. Gives out the addresses for downloads and uploads (Rust) |
 | `web/` | The page of the server: the map of all tiles, claims, people (Vite, React, TypeScript) |
-| `shared/` | What editor and server agree on: the grid and the messages |
+| `shared/` | What editor and server agree on: the grid, the messages, and what may be in a tile |
 
 ![The old city from straight above](docs/map.jpg)
 
@@ -65,6 +65,8 @@ saves and restarts; nothing happens until you click. Config → Map shows the ve
 - Outside your own tiles you can look at everything, but change nothing.
 - Everybody sees where the agents of the others are, and what they look at. Only the place of their viewpoint is sent; the picture is drawn on your own computer.
 - All versions are kept, and an admin can bring one back.
+- Now and then the tiles get a new format. The server converts them by itself, one by one. Until that is done one can look at a tile but not work on it, and work that you did not
+  publish yet goes on afterwards. You need an editor that knows the new format; it updates itself.
 
 ## Status
 
@@ -77,7 +79,6 @@ Under construction.
 - [x] Agents claim, fetch and publish; the window shows everybody's tiles and agents
 - [x] The editor on Linux and macOS
 - [ ] The editor on Windows. It is built and passes its tests there, but nobody opened its window yet
-- [ ] The way back into BeamNG
 
 ## How the map is stored
 
@@ -100,7 +101,7 @@ cargo test --workspace --lib
 
 `groningen-map-editor --install` puts it in the menu of programs. How to run the server is in [docs/deploy.md](docs/deploy.md).
 
-Dividing a project of Agentic BeamNG Maps, for the first time that it goes to the server:
+Dividing a map that is still one project, for the first time that it goes to the server:
 
 ```sh
 groningen-map-editor store <project folder> <new folder> <folder with *pand.geojson>
@@ -111,4 +112,4 @@ It reads everything back at the end and compares the surface of every material, 
 
 ## License
 
-[WTFPL](LICENSE). Not affiliated with BeamNG GmbH. The map itself is not in this repository. Map data in the pictures © OpenStreetMap contributors, ODbL.
+[WTFPL](LICENSE). The map itself is not in this repository. Map data in the pictures © OpenStreetMap contributors, ODbL.

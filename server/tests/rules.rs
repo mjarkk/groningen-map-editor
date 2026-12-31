@@ -57,7 +57,7 @@ async fn one_of_many_publications_counts() {
     let bench = Bench::new();
     let token = bench.person("kim", Role::Member).await;
     bench.claim(&token, &[A]).await.good::<Claims>();
-    let contents: Vec<Vec<u8>> = (0..16).map(|i| format!("work {i}").into_bytes()).collect();
+    let contents: Vec<Vec<u8>> = (0..16).map(|i| list(&format!("work {i}"))).collect();
     for content in &contents {
         bench.store(&token, &[content]).await;
     }
@@ -131,27 +131,27 @@ async fn from_claim_to_download() {
     let look = bench.person("look", Role::Viewer).await;
     bench.claim(&kim, &[A, B]).await.good::<Claims>();
     bench
-        .store(&kim, &[b"manifest a", b"manifest b", b"pack"])
+        .store(&kim, &[&list("manifest a"), &list("manifest b"), b"pack"])
         .await;
     let pack = blob(b"pack").sha256;
     let published: Published = bench
         .publish_more(
             &kim,
-            &[(A, 0, b"manifest a"), (B, 0, b"manifest b")],
+            &[(A, 0, &list("manifest a")), (B, 0, &list("manifest b"))],
             json!({"note": "two houses", "tiles": [
-                {"tile": A, "base": 0, "manifest": blob(b"manifest a").sha256, "blobs": [pack, pack]},
-                {"tile": B, "base": 0, "manifest": blob(b"manifest b").sha256, "blobs": [pack]},
+                {"tile": A, "base": 0, "manifest": blob(&list("manifest a")).sha256, "blobs": [pack, pack]},
+                {"tile": B, "base": 0, "manifest": blob(&list("manifest b")).sha256, "blobs": [pack]},
             ]}),
         )
         .await
         .good();
     let tile = &published.tiles[0];
     assert_eq!((tile.version, tile.by.as_deref()), (1, Some("kim")));
-    assert_eq!(tile.manifest, Some(blob(b"manifest a")));
+    assert_eq!(tile.manifest, Some(blob(&list("manifest a"))));
     assert_eq!(tile.note.as_deref(), Some("two houses"));
     assert!(tile.claim.is_none(), "publishing ends the claim");
 
-    let wish = json!({"blobs": [blob(b"manifest a").sha256, pack]});
+    let wish = json!({"blobs": [blob(&list("manifest a")).sha256, pack]});
     let downloads: Downloads = bench.post(&look, "/downloads", wish).await.good();
     assert_eq!(downloads.expires, START + 3600);
     for download in &downloads.blobs {
@@ -169,7 +169,7 @@ async fn from_claim_to_download() {
 
     // What is there does not have to be sent again.
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    let again = bench.announce(&kim, &[b"pack", b"new"]).await;
+    let again = bench.announce(&kim, &[b"pack", &list("new")]).await;
     assert_eq!((again.present, again.blobs.len()), (vec![pack], 1));
 }
 
@@ -181,35 +181,35 @@ async fn publishing_is_refused_without_a_claim_or_with_an_old_base() {
         bench.person("noor", Role::Member).await,
     );
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"one", b"two"]).await;
-    let refused = bench.publish(&noor, &[(A, 0, b"one")]).await;
+    bench.store(&kim, &[&list("one"), &list("two")]).await;
+    let refused = bench.publish(&noor, &[(A, 0, &list("one"))]).await;
     assert_eq!(refused.refused(409, "not_yours")["taken"][0]["by"], "kim");
     bench
-        .publish(OWNER, &[(A, 0, b"one")])
+        .publish(OWNER, &[(A, 0, &list("one"))])
         .await
         .refused(409, "not_yours");
 
     bench
-        .publish(&kim, &[(A, 0, b"one")])
+        .publish(&kim, &[(A, 0, &list("one"))])
         .await
         .good::<Published>();
     bench
-        .publish(&kim, &[(A, 1, b"two")])
+        .publish(&kim, &[(A, 1, &list("two"))])
         .await
         .refused(409, "not_yours");
     bench.claim(&noor, &[A]).await.good::<Claims>();
-    let refused = bench.publish(&noor, &[(A, 0, b"two")]).await;
+    let refused = bench.publish(&noor, &[(A, 0, &list("two"))]).await;
     let refused = refused.refused(409, "outdated");
     assert_eq!(
         (&refused["tiles"][0]["id"], &refused["tiles"][0]["version"]),
         (&json!(A), &json!(1))
     );
     bench
-        .publish(&noor, &[(A, 2, b"two")])
+        .publish(&noor, &[(A, 2, &list("two"))])
         .await
         .refused(409, "outdated");
     bench
-        .publish(&noor, &[(A, 1, b"two")])
+        .publish(&noor, &[(A, 1, &list("two"))])
         .await
         .good::<Published>();
 }
@@ -219,19 +219,19 @@ async fn two_tiles_change_together_or_not_at_all() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A, B]).await.good::<Claims>();
-    bench.store(&kim, &[b"a", b"b"]).await;
+    bench.store(&kim, &[&list("a"), &list("b")]).await;
     bench
-        .publish(&kim, &[(A, 0, b"a"), (B, 1, b"b")])
+        .publish(&kim, &[(A, 0, &list("a")), (B, 1, &list("b"))])
         .await
         .refused(409, "outdated");
-    let twice = bench.publish(&kim, &[(A, 0, b"a"), (A, 0, b"b")]).await;
+    let twice = bench.publish(&kim, &[(A, 0, &list("a")), (A, 0, &list("b"))]).await;
     twice.refused(400, "bad_request");
     let missing = bench
-        .publish(&kim, &[(A, 0, b"a"), (B, 0, b"unknown")])
+        .publish(&kim, &[(A, 0, &list("a")), (B, 0, &list("unknown"))])
         .await;
     assert_eq!(
         missing.refused(409, "missing_blobs")["missing"],
-        json!([blob(b"unknown").sha256])
+        json!([blob(&list("unknown")).sha256])
     );
     let a = bench.tile(A).await.unwrap();
     assert!(a.version == 0 && a.claim.is_some());
@@ -242,29 +242,31 @@ async fn an_announced_file_that_never_came_is_missing() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    let upload = bench.announce(&kim, &[b"promised"]).await.blobs.remove(0);
+    let upload = bench.announce(&kim, &[&list("promised")]).await.blobs.remove(0);
     bench
-        .publish(&kim, &[(A, 0, b"promised")])
+        .publish(&kim, &[(A, 0, &list("promised"))])
         .await
         .refused(409, "missing_blobs");
 
     // Other content, less, more.
-    for wrong in [&b"promises"[..], b"promise", b"promised!"] {
+    let right = list("promised");
+    let turned: Vec<u8> = right.iter().rev().copied().collect();
+    for wrong in [&turned[..], &right[1..], &[&right[..], b"!"].concat()] {
         bench.put(&upload, wrong).await.refused(400, "bad_request");
     }
     bench
-        .publish(&kim, &[(A, 0, b"promised")])
+        .publish(&kim, &[(A, 0, &list("promised"))])
         .await
         .refused(409, "missing_blobs");
     let unfinished = bench.folder.path().join("blobs/unfinished");
     assert_eq!(std::fs::read_dir(unfinished).unwrap().count(), 0);
 
-    assert_eq!(bench.put(&upload, b"promised").await.status, 200);
+    assert_eq!(bench.put(&upload, &list("promised")).await.status, 200);
     // Broken off between upload and publication: nothing is sent again.
-    let again = bench.announce(&kim, &[b"promised"]).await;
+    let again = bench.announce(&kim, &[&list("promised")]).await;
     assert_eq!((again.present.len(), again.blobs.len()), (1, 0));
     bench
-        .publish(&kim, &[(A, 0, b"promised")])
+        .publish(&kim, &[(A, 0, &list("promised"))])
         .await
         .good::<Published>();
 }
@@ -274,8 +276,8 @@ async fn a_file_that_vanished_is_noticed() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"whole"]).await;
-    let sha = blob(b"whole").sha256;
+    bench.store(&kim, &[&list("whole")]).await;
+    let sha = blob(&list("whole")).sha256;
     let path = bench
         .folder
         .path()
@@ -284,7 +286,7 @@ async fn a_file_that_vanished_is_noticed() {
         .join(sha.as_str());
     std::fs::write(path, b"cut").unwrap();
     bench
-        .publish(&kim, &[(A, 0, b"whole")])
+        .publish(&kim, &[(A, 0, &list("whole"))])
         .await
         .refused(409, "missing_blobs");
 }
@@ -294,11 +296,11 @@ async fn keep_goes_on() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"1", b"2"]).await;
+    bench.store(&kim, &[&list("1"), &list("2")]).await;
     let more = json!({"keep": true});
-    let published: Published = bench.publish_more(&kim, &[(A, 0, b"1")], more).await.good();
+    let published: Published = bench.publish_more(&kim, &[(A, 0, &list("1"))], more).await.good();
     assert_eq!(published.tiles[0].claim.as_ref().unwrap().by, "kim");
-    let published: Published = bench.publish(&kim, &[(A, 1, b"2")]).await.good();
+    let published: Published = bench.publish(&kim, &[(A, 1, &list("2"))]).await.good();
     assert_eq!(
         (published.tiles[0].version, &published.tiles[0].claim),
         (2, &None)
@@ -314,17 +316,17 @@ async fn roles() {
     let me: Me = bench.get(&look, "/me").await.good();
     assert_eq!(
         (me.name.as_str(), me.role, me.protocol),
-        ("look", Role::Viewer, 1)
+        ("look", Role::Viewer, shared::api::PROTOCOL)
     );
 
     bench.claim(&look, &[A]).await.refused(403, "not_allowed");
-    let wish = json!({"blobs": [blob(b"x")]});
+    let wish = json!({"blobs": [blob(&list("x"))]});
     bench
         .post(&look, "/uploads", &wish)
         .await
         .refused(403, "not_allowed");
     bench
-        .publish(&look, &[(A, 0, b"x")])
+        .publish(&look, &[(A, 0, &list("x"))])
         .await
         .refused(403, "not_allowed");
     // A member needs a claim, an admin does not.
@@ -353,7 +355,7 @@ async fn roles() {
 
     // Somebody who may only look any more cannot finish what they began.
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"x"]).await;
+    bench.store(&kim, &[&list("x")]).await;
     let role = json!({"role": "viewer"});
     assert_eq!(
         bench
@@ -363,7 +365,7 @@ async fn roles() {
         "kim"
     );
     bench
-        .publish(&kim, &[(A, 0, b"x")])
+        .publish(&kim, &[(A, 0, &list("x"))])
         .await
         .refused(403, "not_allowed");
     let wish = json!({"tiles": [A]});
@@ -384,14 +386,14 @@ async fn base_is_for_admins() {
         .refused(403, "not_allowed");
     assert!(bench.tile(A).await.is_none());
     bench.claim(&ada, &["base"]).await.good::<Claims>();
-    bench.store(&ada, &[b"sky"]).await;
+    bench.store(&ada, &[&list("sky")]).await;
     let role = json!({"role": "member"});
     bench
         .call(OWNER, Method::PUT, "/people/ada", role)
         .await
         .good::<Value>();
     bench
-        .publish(&ada, &[("base", 0, b"sky")])
+        .publish(&ada, &[("base", 0, &list("sky"))])
         .await
         .refused(403, "not_allowed");
     let role = json!({"role": "admin"});
@@ -400,7 +402,7 @@ async fn base_is_for_admins() {
         .await
         .good::<Value>();
     bench
-        .publish(&ada, &[("base", 0, b"sky")])
+        .publish(&ada, &[("base", 0, &list("sky"))])
         .await
         .good::<Published>();
     assert_eq!(bench.tile("base").await.unwrap().version, 1);
@@ -417,8 +419,8 @@ async fn people_come_and_go() {
         "",
         ".",
         "..",
-        "a b",
-        "é",
+        "a &list(",
+        ")é",
         "../x",
         &"a".repeat(33),
     ] {
@@ -447,9 +449,9 @@ async fn people_come_and_go() {
     let people: People = bench.get(OWNER, "/people").await.good();
     assert_eq!(people.people[0].last_seen, Some(START + 60));
 
-    bench.store(&new.token, &[b"work"]).await;
+    bench.store(&new.token, &[&list("work")]).await;
     bench
-        .publish_more(&new.token, &[(A, 0, b"work")], json!({"keep": true}))
+        .publish_more(&new.token, &[(A, 0, &list("work"))], json!({"keep": true}))
         .await
         .good::<Published>();
     let gone = bench.call(OWNER, Method::DELETE, "/people/KIM", ()).await;
@@ -493,14 +495,14 @@ async fn restoring_makes_a_new_version() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"good", b"bad"]).await;
+    bench.store(&kim, &[&list("good"), &list("bad")]).await;
     let keep = json!({"keep": true});
     bench
-        .publish_more(&kim, &[(A, 0, b"good")], keep.clone())
+        .publish_more(&kim, &[(A, 0, &list("good"))], keep.clone())
         .await
         .good::<Published>();
     bench
-        .publish_more(&kim, &[(A, 1, b"bad")], keep)
+        .publish_more(&kim, &[(A, 1, &list("bad"))], keep)
         .await
         .good::<Published>();
 
@@ -522,7 +524,7 @@ async fn restoring_makes_a_new_version() {
     let restored: Restored = bench.post(OWNER, "/restore", &wish).await.good();
     assert_eq!(
         (restored.tile.version, restored.tile.manifest),
-        (3, Some(blob(b"good")))
+        (3, Some(blob(&list("good"))))
     );
 
     let versions: Versions = bench
@@ -573,9 +575,9 @@ async fn a_tile_that_was_made_can_be_claimed_wherever_it_is() {
     let folder = Arc::new(tempfile::tempdir().unwrap());
     let bench = Bench::reopen(&[], folder.clone()).unwrap();
     bench.claim(OWNER, &[A]).await.good::<Claims>();
-    bench.store(OWNER, &[b"x"]).await;
+    bench.store(OWNER, &[&list("x")]).await;
     bench
-        .publish(OWNER, &[(A, 0, b"x")])
+        .publish(OWNER, &[(A, 0, &list("x"))])
         .await
         .good::<Published>();
     let assen = "16981-10674";
@@ -680,10 +682,10 @@ async fn files_nobody_published_go_away() {
     let kim = bench.person("kim", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
     bench
-        .store(&kim, &[b"used", b"left", b"wanted again"])
+        .store(&kim, &[&list("used"), &list("left"), &list("wanted again")])
         .await;
     bench
-        .publish_more(&kim, &[(A, 0, b"used")], json!({"keep": true}))
+        .publish_more(&kim, &[(A, 0, &list("used"))], json!({"keep": true}))
         .await
         .good::<Published>();
     let there = |content: &[u8]| {
@@ -700,21 +702,21 @@ async fn files_nobody_published_go_away() {
     bench.wait(6 * DAY);
     bench.claim(&kim, &[A]).await.good::<Claims>();
     assert_eq!(
-        bench.announce(&kim, &[b"wanted again"]).await.present.len(),
+        bench.announce(&kim, &[&list("wanted again")]).await.present.len(),
         1
     );
     bench.wait(DAY);
     tidy::once(&bench.app).await.unwrap();
-    assert!(there(b"left"), "exactly 7 days is not more than 7 days");
+    assert!(there(&list("left")), "exactly 7 days is not more than 7 days");
     bench.wait(1);
     tidy::once(&bench.app).await.unwrap();
-    assert!(there(b"used") && there(b"wanted again") && !there(b"left"));
+    assert!(there(&list("used")) && there(&list("wanted again")) && !there(&list("left")));
 
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    let again = bench.announce(&kim, &[b"left", b"used"]).await;
+    let again = bench.announce(&kim, &[&list("left"), &list("used")]).await;
     assert_eq!(
         (again.present, again.blobs.len()),
-        (vec![blob(b"used").sha256], 1)
+        (vec![blob(&list("used")).sha256], 1)
     );
     // Claims that are over are taken out too.
     bench.wait(7 * DAY);
@@ -727,12 +729,12 @@ async fn it_goes_on_after_a_restart() {
     let bench = Bench::new();
     let kim = bench.person("kim", Role::Admin).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"x"]).await;
+    bench.store(&kim, &[&list("x")]).await;
     bench
-        .publish_more(&kim, &[(A, 0, b"x")], json!({"keep": true}))
+        .publish_more(&kim, &[(A, 0, &list("x"))], json!({"keep": true}))
         .await
         .good::<Published>();
-    let wish = json!({"blobs": [blob(b"x").sha256]});
+    let wish = json!({"blobs": [blob(&list("x")).sha256]});
     let before: Downloads = bench.post(&kim, "/downloads", &wish).await.good();
     let folder = bench.folder.clone();
     drop(bench);
@@ -746,7 +748,7 @@ async fn it_goes_on_after_a_restart() {
         ),
         (&json!(1), &json!("kim"))
     );
-    assert_eq!(bench.fetch(&before.blobs[0].url).await.body, b"x");
+    assert_eq!(bench.fetch(&before.blobs[0].url).await.body, list("x"));
     drop(bench);
 
     let r2 = [

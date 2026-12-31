@@ -14,9 +14,9 @@ use crate::geom::Caster;
 use crate::model::{COLLISION_DETAIL, Material, Part, Shape, Vertex, pack_normal};
 use crate::sandbox;
 
-/// The game indexes the vertices of one node with 16 bits.
+/// A larger model gets several nodes. What a build makes again must be the same as what is stored, so this stays as it is.
 const TRIANGLES_PER_NODE: usize = 20_000;
-/// Drawn from two pixels in size, like the plants and small props of the existing levels.
+/// Drawn from two pixels in size.
 const SMALLEST: i32 = 2;
 
 pub type Triangle = [Vertex; 3];
@@ -32,15 +32,9 @@ impl Mesh {
         self.triangles.values().map(Vec::len).sum()
     }
 
-    pub fn into_shape(
-        self,
-        name: Arc<str>,
-        billboard: Option<String>,
-        script: Option<String>,
-    ) -> Shape {
+    pub fn into_shape(self, name: Arc<str>, script: Option<String>) -> Shape {
         let (mut vertices, mut indices, mut parts) = (vec![], vec![], vec![]);
-        let collision_node = self.triangles.keys().any(|k| k.0 == COLLISION_DETAIL);
-        // Finest first, as in the files of the game.
+        // Finest first.
         let mut details: Vec<i32> = self.triangles.keys().map(|k| k.0).collect();
         details.sort_unstable_by_key(|d| -d);
         details.dedup();
@@ -94,15 +88,7 @@ impl Mesh {
             }
             parts.extend(close(&mut node_parts, &vertices));
         }
-        Shape::new(
-            name,
-            parts,
-            vertices,
-            indices,
-            collision_node,
-            billboard,
-            script,
-        )
+        Shape::new(name, parts, vertices, indices, script)
     }
 }
 
@@ -168,7 +154,7 @@ pub fn divide(
         }
     }
     let script = shape.script.clone();
-    divided.then(|| mesh.into_shape(shape.name.clone(), shape.billboard.clone(), script))
+    divided.then(|| mesh.into_shape(shape.name.clone(), script))
 }
 
 /// Does the line from a to b run through the inside of the triangle?
@@ -301,8 +287,8 @@ pub fn cut(
     let (min, max) = crate::model::bounds(corners.map(|v| Vec3::from(v.pos)));
     resize_levels(&mut rest, (max - min).length() / 2.0, shape.radius());
     Some(Cut {
-        rest: rest.into_shape(shape.name.clone(), shape.billboard.clone(), None),
-        piece: piece.into_shape(piece_name, None, None),
+        rest: rest.into_shape(shape.name.clone(), None),
+        piece: piece.into_shape(piece_name, None),
         ragged,
     })
 }
@@ -437,17 +423,12 @@ pub(crate) fn palette() -> image::RgbImage {
     })
 }
 
-pub fn color_material(level: &str, name: &str) -> Result<(Material, image::RgbImage)> {
+pub fn color_material(name: &str) -> Result<(Material, image::RgbImage)> {
     let kind = COLOR_KINDS
         .iter()
         .find(|k| name.ends_with(k.0))
         .context("no such kind of colour")?;
-    let definition = serde_json::json!({
-        "name": name, "mapTo": name, "class": "Material", "version": 1.5, "translucentBlendOp": "None",
-        "Stages": [{
-            "baseColorMap": format!("/levels/{level}/{COLOR_PICTURE}"), "roughnessFactor": kind.1, "metallicFactor": kind.2
-        }, {}, {}, {}]
-    });
+    let definition = serde_json::json!({"color_map": COLOR_PICTURE, "roughness": kind.1, "metallic": kind.2});
     Ok((Material::parse(name, &definition)?, palette()))
 }
 
@@ -799,7 +780,7 @@ pub fn run_script(
     if mesh.count() > 1_000_000 {
         bail!("{} triangles is too many for one object", mesh.count());
     }
-    Ok(mesh.into_shape(name, None, Some(script.to_owned())))
+    Ok(mesh.into_shape(name, Some(script.to_owned())))
 }
 
 /// The Lua part of `run_script`. `sandbox` runs it in a process of its own.
@@ -1177,7 +1158,7 @@ mod tests {
         let s = run(script).unwrap();
         let c = cut(&s, "piece".into(), None, None, |_, t| t[0].x > 50.0).unwrap();
         assert!(c.rest.max.x < 2.0);
-        // The game goes by the size on screen, so the distance is radius / detail number.
+        // What is drawn goes by the size on screen, so the distance is radius / detail number.
         let distance = |s: &Shape| s.radius() / s.finest() as f32;
         assert!((distance(&c.rest) / distance(&s) - 1.0).abs() < 0.15);
         // Of what is gone nearby nothing may stay in the far-away version, also where that is a bit wider.

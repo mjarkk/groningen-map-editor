@@ -145,13 +145,20 @@ impl Server {
         self.ask(path, None::<&()>)
     }
 
+    /// An older server is fine for looking, see [`Me::protocol`] and `Lock`.
     pub fn me(&self) -> Result<Me> {
         let me: Me = self.get("/me")?;
-        if me.protocol != PROTOCOL {
-            bail!(
-                "the server speaks version {} and this program {PROTOCOL}; update the older one",
-                me.protocol
-            );
+        if me.protocol > PROTOCOL {
+            bail!("the server speaks version {} and this program {PROTOCOL}; update this program", me.protocol);
+        }
+        Ok(me)
+    }
+
+    /// For what makes new versions of tiles.
+    pub fn me_to_write(&self) -> Result<Me> {
+        let me = self.me()?;
+        if me.protocol < PROTOCOL {
+            bail!("the server is older than this program: tiles can be changed again when it was updated");
         }
         Ok(me)
     }

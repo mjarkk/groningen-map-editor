@@ -1,5 +1,5 @@
 //! Names of streets, areas and spots, so that a place can be found by what people call it. They are kept in `labels.json`
-//! among the files of the level (see `files`): saved, undone, backed up and exported with the map.
+//! among the files of the map (see `files`): saved, undone and backed up with it.
 
 use std::sync::Arc;
 
@@ -8,17 +8,11 @@ use glam::Vec3;
 use parking_lot::{Mutex, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use shared::tile::LABELS as FILE;
 
-use crate::files::LevelFile;
+use crate::files::MapFile;
 use crate::geom::{Caster, inside};
 use crate::model::{Draft, World};
-
-pub const FILE: &str = "labels.json";
-/// What the export adds to a level with areas, so that the big map of the game shows them.
-pub const SCRIPT_FILE: &str = "mainLevel.lua";
-pub const SCRIPT: &str = include_str!("beamng/mainLevel.lua");
-/// How [`SCRIPT`] begins, in every version of it.
-pub const SCRIPT_MARK: &str = "-- groningen-map-editor:";
 
 const MOST: usize = 5000;
 const MOST_POINTS: usize = 2000;
@@ -243,7 +237,7 @@ pub struct Set {
     pub note: Option<String>,
     /// A street: points along it, [[x, y], ...] or [[x, y, z], ...].
     pub street: Option<Vec<Vec<f32>>>,
-    /// A street: the numbers of the AI roads (DecalRoad) that run along it, in place of `street`.
+    /// A street: the numbers of the roads that run along it, in place of `street`.
     pub roads: Option<Vec<u64>>,
     /// An area: its outline, [[x, y], ...].
     pub area: Option<Vec<Vec<f32>>>,
@@ -429,7 +423,7 @@ pub fn change(world: &RwLock<World>, by: &str, set: &[Set], remove: &[String]) -
     all.sort_by_key(|l| l.name.to_lowercase());
     let file = match all.is_empty() {
         true => None,
-        false => Some(LevelFile::new(&serde_json::to_vec(&all)?)),
+        false => Some(MapFile::new(&serde_json::to_vec(&all)?)),
     };
     if made.is_empty() && removed.is_empty() {
         bail!("nothing to change");
@@ -515,90 +509,6 @@ mod tests {
         let err = change(&w, "a", &vec![many; 4], &[]).err().unwrap();
         assert!(err.to_string().contains("in one call"));
         assert_eq!(w.read().rev, 0);
-    }
-
-    /// The script of the big map, with stand-ins for what the game gives it.
-    #[test]
-    fn the_map_of_the_game_shows_areas_only_there() {
-        let lua = mlua::Lua::new();
-        let w = three();
-        let areas = read(&w.read()).unwrap();
-        lua.globals()
-            .set("LABELS", mlua::LuaSerdeExt::to_value(&lua, &areas).unwrap())
-            .unwrap();
-        lua.load(
-            r#"
-            local mt = {}
-            function vec3(x, y, z) return setmetatable({x = x, y = y, z = z}, mt) end
-            mt.__add = function(a, b) return vec3(a.x + b.x, a.y + b.y, a.z + b.z) end
-            mt.__sub = function(a, b) return vec3(a.x - b.x, a.y - b.y, a.z - b.z) end
-            mt.__mul = function(a, s) return vec3(a.x * s, a.y * s, a.z * s) end
-            mt.__index = {length = function(a) return math.sqrt(a.x^2 + a.y^2 + a.z^2) end}
-            function ColorF(...) return {...} end
-            ColorI = ColorF
-            function String(s) return s end
-            texts, lines, open, mission = {}, 0, false, "/levels/town/info.json"
-            debugDrawer = {
-              drawCylinder = function() lines = lines + 1 end,
-              drawTextAdvanced = function(_, _, text) table.insert(texts, text) end,
-            }
-            freeroam_bigMapMode = {bigMapActive = function() return open end}
-            function getMissionFilename() return mission end
-            function jsonReadFile(path) assert(path == "levels/town/labels.json", path) return LABELS end
-            "#,
-        )
-        .exec()
-        .unwrap();
-        let script: mlua::Table = lua.load(SCRIPT).eval().unwrap();
-        lua.globals().set("script", script).unwrap();
-        lua.load(
-            r#"
-            local cam = {res = {pos = vec3(0, 0, 900), fov = 60}}
-            local function frame() texts, lines = {}, 0 script.onCameraPreRender(cam) end
-            script.onClientPreStartMission("/levels/town/info.json")
-            frame()
-            assert(#texts == 0 and lines == 0, "drawn while driving")
-            open = true
-            frame()
-            assert(#texts == 1 and texts[1] == "Sontplein" and lines == 4, "not the one area")
-            mission = "/levels/other/info.json"
-            frame()
-            assert(#texts == 0, "drawn on another level")
-            "#,
-        )
-        .exec()
-        .unwrap();
-        assert!(SCRIPT.starts_with(SCRIPT_MARK));
-    }
-
-    #[test]
-    fn the_level_gets_the_script_only_with_areas_and_without_one_of_its_own() {
-        let top = std::env::temp_dir().join(format!("agentic-labels-{}", std::process::id()));
-        std::fs::remove_dir_all(&top).ok();
-        let (dir, out) = (top.join("project"), top.join("out"));
-        std::fs::create_dir_all(dir.join("level")).unwrap();
-        let w = three();
-        let script = out.join(SCRIPT_FILE);
-        let export = || crate::level::export(&w.read(), &dir, &out, "l").unwrap();
-        let written = || std::fs::read_to_string(&script).ok();
-
-        export();
-        assert_eq!(written().as_deref(), Some(SCRIPT));
-        assert!(out.join(FILE).is_file());
-        // An earlier export that was imported again brought an older one along.
-        std::fs::write(dir.join("level").join(SCRIPT_FILE), SCRIPT_MARK).unwrap();
-        export();
-        assert_eq!(written().as_deref(), Some(SCRIPT));
-        change(&w, "a", &[], &["Sontplein".into()]).unwrap();
-        export();
-        assert_eq!(written(), None);
-
-        std::fs::write(dir.join("level").join(SCRIPT_FILE), "-- theirs").unwrap();
-        let last = w.read().rev;
-        w.write().undo(last, "a").unwrap();
-        export();
-        assert_eq!(written().as_deref(), Some("-- theirs"));
-        std::fs::remove_dir_all(&top).ok();
     }
 
     #[test]

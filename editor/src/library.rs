@@ -12,7 +12,6 @@ use crate::store::{PackWriter, Project};
 use crate::tile::Blobs;
 
 const SERVER: &str = "https://groningen-map.unknownclouds.com";
-const LEVEL: &str = "groningen";
 
 #[derive(Clone)]
 pub struct Library {
@@ -98,8 +97,8 @@ impl Library {
 fn new_map(dir: &Path, me: &str) -> Result<()> {
     fs::create_dir_all(dir.join("level"))?;
     checkout::begin(dir, me)?;
-    let world = World { level: LEVEL.into(), ..Default::default() };
-    Project::create(dir, "Groningen", LEVEL, PackWriter::create(dir)?, &world)?;
+    let world = World::default();
+    Project::create(dir, "Groningen", PackWriter::create(dir)?, &world)?;
     Ok(())
 }
 

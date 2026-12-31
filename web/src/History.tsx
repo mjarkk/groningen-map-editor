@@ -42,6 +42,9 @@ export function History({ call, tile: { id, version }, onRestore }: Props) {
             <div>
               {v.by}, {moment(v.at)}
             </div>
+            {v.converted_from !== undefined && (
+              <small>The same as version {v.converted_from}, in the current format</small>
+            )}
             {v.note && <p className="note">{v.note}</p>}
             {onRestore && v.version !== version && (
               <button

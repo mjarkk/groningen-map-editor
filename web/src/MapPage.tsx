@@ -5,7 +5,7 @@ import { colourOf } from './colours'
 import { moment } from './dates'
 import { Confirm, type Question } from './Dialog'
 import { History } from './History'
-import { BASE, type View, kindOf, squareOf, timeLeft } from './logic'
+import { BASE, type View, count, kindOf, squareOf, timeLeft } from './logic'
 import { squareAt } from './place'
 import { Sign, TileMap } from './TileMap'
 import { useAction } from './useAction'
@@ -101,7 +101,7 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
                 Download the app
               </a>
             </section>
-            <Overview me={me} />
+            <Overview me={me} waiting={tiles.tiles.filter((t) => t.unconverted).length} />
           </>
         ) : (
           <section>
@@ -121,9 +121,21 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
                   {claim.by === me.name ? 'your' : 'their'} agents work.
                 </div>
               ) : (
-                <div>{tile?.version ? 'Free' : 'Empty: nothing was published here yet'}.</div>
+                <div>
+                  {!tile?.version && 'Empty: nothing was published here yet.'}
+                  {tile?.version && (tile.unconverted ? 'Nobody can claim it yet.' : 'Free.')}
+                </div>
               )}
             </div>
+            {tile?.unconverted && !tile.problem && (
+              <p>
+                It is still in the format of before. The server converts it by itself; until then nobody can work
+                on it.
+              </p>
+            )}
+            {tile?.problem && (
+              <p role="alert">The server cannot convert it, so nobody can work on it: {tile.problem}</p>
+            )}
             {claim?.note && <p className="note">{claim.note}</p>}
             {visitors.length > 0 && (
               <ul className="list" aria-label="Agents in this tile">
@@ -172,10 +184,16 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
   )
 }
 
-function Overview({ me }: { me: Me }) {
+function Overview({ me, waiting }: { me: Me; waiting: number }) {
   return (
     <section>
       <h2>All tiles</h2>
+      {waiting > 0 && (
+        <p>
+          {count(waiting, 'tile')} {waiting === 1 ? 'is' : 'are'} still in the format of before. The server converts all
+          tiles one by one; until then nobody can work on them.
+        </p>
+      )}
       <ul className="legend" aria-label="What the squares mean">
         <li>
           <i className="square free">
@@ -183,6 +201,14 @@ function Overview({ me }: { me: Me }) {
           </i>
           Free
         </li>
+        {waiting > 0 && (
+          <li>
+            <i className="square waiting">
+              <Sign kind="waiting" />
+            </i>
+            Waits for its conversion
+          </li>
+        )}
         <li>
           <i className="square yours" style={colourOf(me.name)}>
             <Sign kind="yours" />

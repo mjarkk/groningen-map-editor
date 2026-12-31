@@ -369,7 +369,7 @@ pub fn inside(polygon: &[[f32; 2]], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Draft, Part, Vertex};
+    use crate::model::{Draft, Kind, Part, Vertex};
 
     #[test]
     fn ray_finds_the_nearest_of_many_triangles() {
@@ -392,7 +392,7 @@ mod tests {
             first_index: 0,
             index_count: 300,
         };
-        let s = Shape::new("s".into(), vec![part], vertices, indices, false, None, None);
+        let s = Shape::new("s".into(), vec![part], vertices, indices, None);
         let b = Bvh::build(&s);
         let (d, t, _) = b
             .cast(&s, Vec3::new(3.2, 0.2, 55.5), -Vec3::Z, 1e9)
@@ -419,14 +419,14 @@ mod tests {
                 index_count: 6,
             };
             let indices = vec![0, 1, 2, 0, 2, 3];
-            let shape = Shape::new(name.into(), vec![part], vertices.to_vec(), indices, false, None, None);
+            let shape = Shape::new(name.into(), vec![part], vertices.to_vec(), indices, None);
             (name.into(), Some(shape))
         };
         let mut world = World::default();
         let object = |id: u64, shape: &str, pos: [f64; 3]| {
             let o = Object {
                 id,
-                class: "TSStatic".into(),
+                kind: Kind::Model,
                 group: "".into(),
                 name: String::new(),
                 pos,

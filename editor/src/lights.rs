@@ -1,19 +1,16 @@
-//! What gives light: the `SpotLight` and `PointLight` objects of BeamNG, which lie in tiles like all others.
+//! What gives light: the spot lights and point lights, which lie in tiles like all other things.
 
 use anyhow::{Context, Result};
 use glam::{DVec3, Vec3};
 use serde_json::Value;
 
-use crate::model::Object;
-
-pub const SPOT: &str = "SpotLight";
-pub const POINT: &str = "PointLight";
+use crate::model::{Kind, Object};
 
 /// Axes of a light that shines straight down.
 pub const DOWN: [f64; 9] = [1., 0., 0., 0., 0., -1., 0., 1., 0.];
 
-/// Fields of a street lamp that the game lights at night.
-pub const LAMP: &str = r#"{"range":24,"innerAngle":60,"outerAngle":130,"brightness":0.17,"intensity":850,"color":[1,0.84,0.63,1],"castShadows":false,"isEnabled":false,"nightLight":"1"}"#;
+/// Fields of a street lamp that is lit at night.
+pub const LAMP: &str = r#"{"brightness":0.17,"color":[1,0.84,0.63],"inner_angle":60,"intensity":850,"on":"night","outer_angle":130,"range":24,"shadows":false}"#;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
@@ -35,29 +32,25 @@ pub struct Beam {
 
 /// None when the object is no light.
 pub fn of(o: &Object) -> Option<Light> {
-    let spot = match &*o.class {
-        SPOT => true,
-        POINT => false,
+    let spot = match o.kind {
+        Kind::SpotLight => true,
+        Kind::PointLight => false,
         _ => return None,
     };
     let fields = o.fields();
-    // `or` is what the game takes for a field that is missing. Others wrote the values, sometimes as text.
+    // `or` is for a field that is missing.
     let number = |key: &str, or: f32, most: f32| {
-        let v = fields.get(key).and_then(|v| match v {
-            Value::String(s) => s.trim().parse().ok(),
-            v => v.as_f64(),
-        });
-        let v = v.map(|v| v as f32).filter(|v| v.is_finite());
+        let v = fields.get(key).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite());
         v.unwrap_or(or).clamp(0.0, most)
     };
     let reach = |key, or| number(key, or, 1000.0);
     let beam = || {
-        // The game lets it shine along its own y axis.
+        // It shines along its own y axis.
         let to = o.rot.map_or(Vec3::Y, |r| Vec3::new(r[3] as f32, r[4] as f32, r[5] as f32));
-        let outer = number("outerAngle", 45.0, 180.0);
+        let outer = number("outer_angle", 45.0, 180.0);
         Beam {
             to: to.try_normalize().unwrap_or(Vec3::Y),
-            inner: number("innerAngle", 40.0, outer),
+            inner: number("inner_angle", 40.0, outer),
             outer,
         }
     };
@@ -98,11 +91,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn light(class: &str, rot: Option<[f64; 9]>, fields: Value) -> Object {
+    fn light(kind: Kind, rot: Option<[f64; 9]>, fields: Value) -> Object {
         Object {
             id: 1,
-            class: class.into(),
-            group: "main/MissionGroup".into(),
+            kind,
+            group: "".into(),
             name: String::new(),
             pos: [1.0, 2.0, 3.0],
             rot,
@@ -125,7 +118,7 @@ mod tests {
             let axes = aimed(to).unwrap();
             let [x, y, z] = [0, 3, 6].map(|i| DVec3::new(axes[i], axes[i + 1], axes[i + 2]));
             assert!(x.cross(y).distance(z) < 1e-9 && (x.length() - 1.0).abs() < 1e-9, "a pure turn for {to:?}");
-            let seen = of(&light(SPOT, Some(axes), json!({}))).unwrap().beam.unwrap().to;
+            let seen = of(&light(Kind::SpotLight, Some(axes), json!({}))).unwrap().beam.unwrap().to;
             assert!(seen.as_dvec3().distance(DVec3::from(to).normalize()) < 1e-6);
         }
         assert!(aimed([0.0; 3]).is_err());
@@ -134,16 +127,16 @@ mod tests {
 
     #[test]
     fn fields_of_others_cannot_break_it() {
-        let of = |class, rot, fields| of(&light(class, rot, fields));
-        let lamp = of(SPOT, Some(DOWN), serde_json::from_str(LAMP).unwrap()).unwrap();
+        let of = |kind, rot, fields| of(&light(kind, rot, fields));
+        let lamp = of(Kind::SpotLight, Some(DOWN), serde_json::from_str(LAMP).unwrap()).unwrap();
         assert_eq!(lamp.describe(), "shines towards [0, 0, -1], 130 degrees wide, 24 m far");
-        let odd = json!({"range": "12", "outerAngle": 1e300, "innerAngle": -5});
-        let odd = of(SPOT, Some([0.0; 9]), odd).unwrap();
+        let odd = json!({"range": 12, "outer_angle": 1e300, "inner_angle": -5});
+        let odd = of(Kind::SpotLight, Some([0.0; 9]), odd).unwrap();
         assert_eq!((odd.reach, odd.beam.unwrap()), (12.0, Beam { to: Vec3::Y, inner: 0.0, outer: 45.0 }));
-        let narrow = of(SPOT, None, json!({"outerAngle": 20, "innerAngle": 90})).unwrap().beam.unwrap();
+        let narrow = of(Kind::SpotLight, None, json!({"outer_angle": 20, "inner_angle": 90})).unwrap().beam.unwrap();
         assert_eq!((narrow.inner, narrow.outer), (20.0, 20.0));
-        let globe = of(POINT, None, json!({"radius": [1]})).unwrap();
+        let globe = of(Kind::PointLight, None, json!({"radius": [1]})).unwrap();
         assert_eq!((globe.reach, globe.beam), (5.0, None));
-        assert!(of("TSStatic", None, json!({"range": 5})).is_none());
+        assert!(of(Kind::Model, None, json!({"range": 5})).is_none());
     }
 }

@@ -1,6 +1,6 @@
 //! Where the files are: in R2, or in a folder of this computer.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -89,6 +89,25 @@ impl Storage {
             Self::Folder(folder) => tokio::fs::read(folder.path(sha))
                 .await
                 .map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Stores a file that the server itself made.
+    pub async fn write(&self, blob: &Blob, bytes: Vec<u8>, now: u64) -> Result<(), String> {
+        match self {
+            Self::R2(s3) => s3.write(self.upload(blob, now), bytes).await,
+            Self::Folder(folder) => {
+                let (unfinished, path) = (folder.unfinished(), folder.path(&blob.sha256));
+                let write = move || {
+                    let mut file = tempfile::NamedTempFile::new_in(unfinished)?;
+                    file.write_all(&bytes)?;
+                    keep(file, &path)
+                };
+                tokio::task::spawn_blocking(write)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e: io::Error| e.to_string())
+            }
         }
     }
 
@@ -247,6 +266,18 @@ impl S3 {
             .map_err(|e| format!("GET of {sha}: {}", e.without_url()))
     }
 
+    /// As people do it, with the checksum that the storage compares.
+    async fn write(&self, to: Upload, bytes: Vec<u8>) -> Result<(), String> {
+        let sha = &to.sha256;
+        let mut request = self.http.put(&to.url).body(bytes);
+        for (name, value) in &to.headers {
+            request = request.header(name, value);
+        }
+        let answer = request.send().await;
+        let answer = answer.map_err(|e| format!("PUT of {sha}: {}", e.without_url()))?;
+        fine(answer, "PUT", sha).map(drop)
+    }
+
     async fn delete(&self, sha: &Sha, now: u64) -> Result<(), String> {
         let answer = self.send(Method::DELETE, sha, &[], now).await?;
         if answer.status() == StatusCode::NOT_FOUND {
@@ -289,6 +320,15 @@ impl Folder {
             _ => std::fs::create_dir_all(folder.unfinished())?,
         }
         Ok(folder)
+    }
+
+    /// One that is only read, also while a server uses it.
+    pub fn to_look(root: PathBuf) -> Self {
+        Self {
+            root,
+            public_url: String::new(),
+            key: [0; 32],
+        }
     }
 
     pub fn path(&self, sha: &Sha) -> PathBuf {

@@ -75,7 +75,7 @@ async fn an_open_program_keeps_nothing() {
     let look_only = bench.person("look", Role::Viewer).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
     bench.claim(&noor, &[B]).await.good::<Claims>();
-    bench.store(&kim, &[b"late"]).await;
+    bench.store(&kim, &[&list("late")]).await;
     // An empty list, and an agent that did nothing since the claim: every 20 seconds, for an hour.
     for passed in (20..HOUR as u32).step_by(20) {
         bench.wait(20);
@@ -96,15 +96,15 @@ async fn an_open_program_keeps_nothing() {
 
     // It is over: work does not bring it back, publishing does not work, and somebody else may have it.
     assert!(!work(&bench, &kim, &[0]).await.until.contains_key("kim"));
-    let refused = bench.publish(&kim, &[(A, 0, b"late")]).await;
+    let refused = bench.publish(&kim, &[(A, 0, &list("late"))]).await;
     assert_eq!(refused.refused(409, "not_yours").get("taken"), None);
-    let wish = json!({"blobs": [blob(b"more")]});
+    let wish = json!({"blobs": [blob(&list("more"))]});
     bench
         .post(&kim, "/uploads", wish)
         .await
         .refused(403, "not_allowed");
     bench.claim(&noor, &[A]).await.good::<Claims>();
-    let refused = bench.publish(&kim, &[(A, 0, b"late")]).await;
+    let refused = bench.publish(&kim, &[(A, 0, &list("late"))]).await;
     assert_eq!(refused.refused(409, "not_yours")["taken"][0]["by"], "noor");
     work(&bench, &kim, &[0]).await;
     bench.claim(&kim, &[A]).await.refused(409, "taken");
@@ -117,7 +117,7 @@ async fn it_runs_out_also_when_nobody_asked_anything() {
     let kim = bench.person("kim", Role::Member).await;
     let noor = bench.person("noor", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"late"]).await;
+    bench.store(&kim, &[&list("late")]).await;
     let changed = look(&bench).await.changed;
     // The last moment that counts is in memory only.
     bench.wait(30);
@@ -125,7 +125,7 @@ async fn it_runs_out_also_when_nobody_asked_anything() {
     assert_eq!(written(&bench).await, START + HOUR);
     bench.wait(HOUR);
     bench
-        .publish(&kim, &[(A, 0, b"late")])
+        .publish(&kim, &[(A, 0, &list("late"))])
         .await
         .refused(409, "not_yours");
     assert_ne!(look(&bench).await.changed, changed);
@@ -139,7 +139,7 @@ async fn publishing_and_claiming_use_the_exact_end() {
     let kim = bench.person("kim", Role::Member).await;
     let noor = bench.person("noor", Role::Member).await;
     bench.claim(&kim, &[A]).await.good::<Claims>();
-    bench.store(&kim, &[b"just in time"]).await;
+    bench.store(&kim, &[&list("just in time")]).await;
     bench.wait(50);
     work(&bench, &kim, &[0]).await;
     assert_eq!(written(&bench).await, START + HOUR);
@@ -148,7 +148,7 @@ async fn publishing_and_claiming_use_the_exact_end() {
     let refused = bench.claim(&noor, &[A]).await.refused(409, "taken");
     assert_eq!(refused["taken"][0]["until"], START + 50 + HOUR);
     bench
-        .publish(&kim, &[(A, 0, b"just in time")])
+        .publish(&kim, &[(A, 0, &list("just in time"))])
         .await
         .good::<Published>();
 }

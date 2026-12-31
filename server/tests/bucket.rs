@@ -200,13 +200,13 @@ async fn put(upload: &Upload, content: &[u8]) -> u16 {
 #[tokio::test]
 async fn people_talk_to_r2_themselves() {
     let (bench, fake, kim) = with_r2().await;
-    let uploads = bench.announce(&kim, &[b"manifest", b"pack"]).await;
+    let uploads = bench.announce(&kim, &[&list("manifest"), b"pack"]).await;
     assert_eq!(uploads.blobs.len(), 2);
     for upload in &uploads.blobs {
         let right: &[u8] = if upload.sha256 == blob(b"pack").sha256 {
             b"pack"
         } else {
-            b"manifest"
+            &list("manifest")
         };
         let wrong: Vec<u8> = right.iter().rev().copied().collect();
         assert_eq!(put(upload, &wrong).await, 400);
@@ -221,11 +221,11 @@ async fn people_talk_to_r2_themselves() {
         assert_eq!(put(&longer, b"123456789").await, 403, "the size is signed");
         assert_eq!(put(upload, right).await, 200);
     }
-    let sha = [blob(b"manifest").sha256, blob(b"pack").sha256];
+    let sha = [blob(&list("manifest")).sha256, blob(b"pack").sha256];
     let wish = json!({"note": "", "tiles": [{"tile": A, "base": 0, "manifest": sha[0], "blobs": [sha[1]]}]});
     bench.post(&kim, "/publish", wish).await.good::<Published>();
-    // Once before the upload and once after it.
-    assert_eq!((fake.count("HEAD"), fake.count("GET")), (4, 0));
+    // Once before the upload and once after it; the list of the tile is read for its format.
+    assert_eq!((fake.count("HEAD"), fake.count("GET")), (4, 1));
 
     let downloads: Downloads = bench
         .post(&kim, "/downloads", json!({"blobs": sha}))
@@ -245,7 +245,7 @@ async fn people_talk_to_r2_themselves() {
     // What was looked at once is not looked at again.
     bench.claim(&kim, &[A]).await.good::<Claims>();
     bench
-        .publish(&kim, &[(A, 1, b"manifest")])
+        .publish(&kim, &[(A, 1, &list("manifest"))])
         .await
         .good::<Published>();
     assert_eq!(fake.count("HEAD"), 4);
@@ -256,14 +256,14 @@ async fn what_was_put_in_the_bucket_beforehand_is_not_sent_again() {
     let (bench, fake, kim) = with_r2().await;
     let path = |content: &[u8]| format!("/map/blobs/{}", blob(content).sha256);
     fake.set(|c| {
-        c.files.insert(path(b"there"), b"there".to_vec());
+        c.files.insert(path(&list("there")), list("there"));
         c.files.insert(path(b"other"), b"wrong".to_vec());
     });
-    let uploads = bench.announce(&kim, &[b"there", b"other", b"new"]).await;
-    assert_eq!(uploads.present, [blob(b"there").sha256]);
+    let uploads = bench.announce(&kim, &[&list("there"), b"other", b"new"]).await;
+    assert_eq!(uploads.present, [blob(&list("there")).sha256]);
     assert_eq!(uploads.blobs.len(), 2);
     bench
-        .publish(&kim, &[(A, 0, b"there")])
+        .publish(&kim, &[(A, 0, &list("there"))])
         .await
         .good::<Published>();
 }
@@ -272,34 +272,36 @@ async fn what_was_put_in_the_bucket_beforehand_is_not_sent_again() {
 async fn the_server_reads_what_r2_tells_no_checksum_of() {
     let (bench, fake, kim) = with_r2().await;
     fake.set(|c| c.silent = true);
-    let upload = bench.announce(&kim, &[b"content"]).await.blobs.remove(0);
+    let upload = bench.announce(&kim, &[&list("content")]).await.blobs.remove(0);
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .refused(409, "missing_blobs");
     let path = format!("/map/blobs/{}", upload.sha256);
-    for wrong in [&b"CONTENT"[..], b"short", b"longer than it"] {
+    let turned: Vec<u8> = list("content").into_iter().rev().collect();
+    for wrong in [&turned[..], b"short", &[&turned[..], b"!"].concat()] {
         fake.set(|c| drop(c.files.insert(path.clone(), wrong.to_vec())));
         bench
-            .publish(&kim, &[(A, 0, b"content")])
+            .publish(&kim, &[(A, 0, &list("content"))])
             .await
             .refused(409, "missing_blobs");
     }
     // Only the one with the right size was read.
     assert_eq!(fake.count("GET"), 1);
-    assert_eq!(put(&upload, b"content").await, 200);
+    assert_eq!(put(&upload, &list("content")).await, 200);
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .good::<Published>();
-    assert_eq!(fake.count("GET"), 2);
+    // Once for its checksum and once for its format.
+    assert_eq!(fake.count("GET"), 3);
 }
 
 #[tokio::test]
 async fn ground_leaves_base_by_the_lists_in_r2() {
     let (bench, fake, kim) = with_r2().await;
     let list = |shapes, objects| {
-        let list = json!({"packs": {}, "shapes": shapes, "objects": objects});
+        let list = json!({"format": shared::tile::FORMAT, "packs": {}, "shapes": shapes, "objects": objects});
         zstd::encode_all(list.to_string().as_bytes(), 1).unwrap()
     };
     let name = format!("ground.{A}.dae");
@@ -336,31 +338,31 @@ async fn ground_leaves_base_by_the_lists_in_r2() {
 #[tokio::test]
 async fn a_checksum_that_r2_tells_is_compared() {
     let (bench, fake, kim) = with_r2().await;
-    let upload = bench.announce(&kim, &[b"content"]).await.blobs.remove(0);
-    assert_eq!(put(&upload, b"content").await, 200);
+    let upload = bench.announce(&kim, &[&list("content")]).await.blobs.remove(0);
+    assert_eq!(put(&upload, &list("content")).await, 200);
     fake.set(|c| c.lie = Some(checksum(&blob(b"other").sha256)));
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .refused(409, "missing_blobs");
     assert_eq!(fake.count("GET"), 0);
     // The checksum of an upload in parts says nothing about the whole.
     fake.set(|c| c.lie = Some("abc=-3".into()));
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .good::<Published>();
-    assert_eq!(fake.count("GET"), 1);
+    assert_eq!(fake.count("GET"), 2);
 }
 
 #[tokio::test]
 async fn trouble_with_r2_changes_nothing() {
     let (bench, fake, kim) = with_r2().await;
-    let upload = bench.announce(&kim, &[b"content"]).await.blobs.remove(0);
-    assert_eq!(put(&upload, b"content").await, 200);
+    let upload = bench.announce(&kim, &[&list("content")]).await.blobs.remove(0);
+    assert_eq!(put(&upload, &list("content")).await, 200);
     fake.set(|c| c.broken = true);
     let refused = bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .refused(500, "failed");
     assert!(!refused.to_string().contains("127.0.0.1"), "{refused}");
@@ -368,7 +370,7 @@ async fn trouble_with_r2_changes_nothing() {
     // Twice busy is tried again by itself.
     fake.set(|c| (c.broken, c.busy) = (false, 2));
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .good::<Published>();
 }
@@ -376,8 +378,8 @@ async fn trouble_with_r2_changes_nothing() {
 #[tokio::test]
 async fn an_upload_waits_for_the_deletion_of_the_same_file() {
     let (bench, fake, kim) = with_r2().await;
-    let upload = bench.announce(&kim, &[b"content"]).await.blobs.remove(0);
-    assert_eq!(put(&upload, b"content").await, 200);
+    let upload = bench.announce(&kim, &[&list("content")]).await.blobs.remove(0);
+    assert_eq!(put(&upload, &list("content")).await, 200);
     bench.wait(7 * DAY + 1);
     bench.claim(&kim, &[A]).await.good::<Claims>();
     fake.set(|c| c.slow_delete = Duration::from_millis(600));
@@ -387,34 +389,34 @@ async fn an_upload_waits_for_the_deletion_of_the_same_file() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .refused(409, "missing_blobs");
-    let again = bench.announce(&kim, &[b"content"]).await;
+    let again = bench.announce(&kim, &[&list("content")]).await;
     assert!(
-        !fake.holds("map", b"content"),
+        !fake.holds("map", &list("content")),
         "deleted before the new address was given"
     );
     assert_eq!((again.present.len(), again.blobs.len()), (0, 1));
-    assert_eq!(put(&again.blobs[0], b"content").await, 200);
+    assert_eq!(put(&again.blobs[0], &list("content")).await, 200);
     tidying.await.unwrap().unwrap();
     bench
-        .publish(&kim, &[(A, 0, b"content")])
+        .publish(&kim, &[(A, 0, &list("content"))])
         .await
         .good::<Published>();
-    assert!(fake.holds("map", b"content"));
+    assert!(fake.holds("map", &list("content")));
 }
 
 #[tokio::test]
 async fn a_failed_deletion_is_tried_again() {
     let (bench, fake, kim) = with_r2().await;
-    let upload = bench.announce(&kim, &[b"content"]).await.blobs.remove(0);
-    assert_eq!(put(&upload, b"content").await, 200);
+    let upload = bench.announce(&kim, &[&list("content")]).await.blobs.remove(0);
+    assert_eq!(put(&upload, &list("content")).await, 200);
     bench.wait(7 * DAY + 1);
     fake.set(|c| c.broken = true);
     assert!(tidy::once(&bench.app).await.is_err());
     fake.set(|c| c.broken = false);
-    assert!(fake.holds("map", b"content"));
+    assert!(fake.holds("map", &list("content")));
     tidy::once(&bench.app).await.unwrap();
-    assert!(!fake.holds("map", b"content"));
+    assert!(!fake.holds("map", &list("content")));
 }

@@ -48,10 +48,14 @@ zstd = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 meshopt = "0.7.0"
-bcdec_rs = "0.2.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# To try the working copy with the real one.
+[target.'cfg(unix)'.dev-dependencies]
+rusqlite = "0.44"
+server = { path = "../server" }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 ash = "0.38"

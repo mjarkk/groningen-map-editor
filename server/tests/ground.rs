@@ -19,18 +19,18 @@ fn sha(pack: &str) -> String {
 
 fn ground(tile: &str) -> Value {
     let id: u64 = tile[..5].parse().unwrap();
-    json!({"id": id, "class": "TSStatic", "group": "main", "pos": [1.5, 2.0, 0.0], "shape": part(tile), "fields": {}})
+    json!({"id": id, "kind": "model", "pos": [1.5, 2.0, 0.0], "shape": part(tile), "fields": {}})
 }
 
 /// A list with the ground of these tiles, and the pack in which each is.
 fn list(tile: &str, parts: &[(&str, &str)]) -> Value {
     let mut all = json!({
-        "format": "groningen-tile-1",
+        "format": shared::tile::FORMAT,
         "tile": tile,
         "packs": {},
-        "objects": [{"id": 1, "class": "ScatterSky", "group": "main", "pos": [0.0, 0.0, 0.0], "fields": {"skyBrightness": 40.1}}],
+        "objects": [{"id": 1, "kind": "sky", "pos": [0.0, 0.0, 0.0], "fields": {"brightness": 40.1}}],
         "shapes": {},
-        "materials": {"grass": {"mapTo": "grass"}},
+        "materials": {"grass": {"surface": "grass"}},
         "files": {},
         "loose": {},
     });
@@ -147,11 +147,10 @@ async fn nothing_else_in_base_changes() {
             with(&|l| l["objects"][0]["more"] = json!(1)),
         ),
         ("a field twice", text.replacen('{', r#"{"objects":[],"#, 1)),
-        ("no list", "no list".into()),
         ("a space", text.replacen('{', "{ ", 1)),
         (
             "the sky",
-            with(&|l| l["objects"][0]["fields"]["skyBrightness"] = json!(40.2)),
+            with(&|l| l["objects"][0]["fields"]["brightness"] = json!(40.2)),
         ),
         (
             "a new object",
@@ -195,6 +194,9 @@ async fn nothing_else_in_base_changes() {
         assert_eq!(reply.status, 403, "{what}");
         reply.refused(403, "not_allowed");
     }
+    take(&bench, &kim, (A, list(A, &[(A, "ab")])), (1, "no list"))
+        .await
+        .refused(400, "bad_request");
     assert_eq!(bench.tile("base").await.unwrap().version, 1);
     assert_eq!(bench.tile(A).await.unwrap().version, 1);
     take(&bench, &kim, (A, list(A, &[(A, "ab")])), (1, &text))

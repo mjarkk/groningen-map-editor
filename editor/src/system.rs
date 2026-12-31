@@ -10,4 +10,4 @@ pub use os::{
 };
 
 #[cfg(windows)]
-pub use os::{programs, wait_for_the_one_before, without_terminal};
+pub use os::{wait_for_the_one_before, without_terminal};

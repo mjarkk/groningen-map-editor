@@ -1,19 +1,16 @@
-//! Who has a tile claimed may take its ground out of `base`, which else only admins change. Only for this the server reads lists of tiles.
+//! Who has a tile claimed may take its ground out of `base`, which else only admins change.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use shared::api::{Code, NewVersion, Sha};
+use shared::api::{NewVersion, Sha};
 use shared::grid::{Place, Tile};
 
 use crate::api::Fault;
 use crate::app::App;
-
-/// Unpacked.
-const LARGEST_LIST: u64 = 64 << 20;
+use crate::lists::read;
 
 /// What counts of the list of a tile.
 #[derive(Deserialize)]
@@ -73,20 +70,6 @@ fn take_out(base: &mut Value, tiles: &[NewVersion]) -> Option<BTreeSet<String>> 
     let shape = |o: &Value| Some(o.get("shape")?.as_str()?.to_owned());
     objects.retain(|o| !shape(o).is_some_and(|s| gone.contains(&s)));
     Some(gone)
-}
-
-async fn read(app: &App, list: &Sha) -> Result<Vec<u8>, Fault> {
-    let packed = app.storage.read(list, app.now()).await;
-    let packed = packed.map_err(|e| Fault::storage(&e))?;
-    let mut out = Vec::new();
-    zstd::Decoder::new(&packed[..])
-        .and_then(|from| from.take(LARGEST_LIST + 1).read_to_end(&mut out))
-        .map_err(|_| Fault::bad_request("The list of a tile cannot be unpacked."))?;
-    if out.len() as u64 > LARGEST_LIST {
-        let error = "The list of a tile is too large to take ground out of base.";
-        return Err(Fault::new(Code::TooLarge, error.into()));
-    }
-    Ok(out)
 }
 
 fn parse<T: DeserializeOwned>(list: &[u8]) -> Result<T, Fault> {

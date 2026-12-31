@@ -13,10 +13,10 @@ A tile is one square of the web map grid ("slippy map") at zoom 15, about 734 x 
 the map is RD New (EPSG:28992) minus [235940, 581920], x east, y north, metres; `shared/src/grid.rs` has the formula. The outline of a tile is the straight line between its four corners in that frame, each
 rounded to a millimetre, so that neighbours share their edge exactly.
 
-`base` is one more tile, without a place: sky, sun and settings of the level. Only admins claim it.
+`base` is one more tile, without a place: sky, sun and settings of the whole map. Only admins claim it.
 
 Every tile has its own ground. Empty ones up to 5 tiles from one that has a version, also slantwise, show **automatic ground**: flat grass that every editor lays itself, and that is in
-no version of any tile. A field `automaticGround` of a group in `base` names its material; without that field there is none. It lies in tiles of which no version is in that copy of
+no version of any tile. A field `automatic_ground` of a group in `base` names its material; without that field there is none. It lies in tiles of which no version is in that copy of
 the map, and goes when the person claims the tile there. For the others it stays until the first version of the tile comes in.
 
 ## Rules
@@ -39,8 +39,31 @@ the map, and goes when the person claims the tile there. For the others it stays
   changed. Tiles that were never on that computer come too once at least half of those with a version are there; before that, the large first download waits until it is asked for.
 - All versions are kept. Restoring makes a new version that points to old content. A tile that goes back to a version from before its ground was taken out
   of `base`, by `hand-out-ground` or by who had it claimed, has no ground: `base` does not get it back.
+- A tile that is still in a format of before can be looked at, but not claimed or published, until the server has converted it. A new version is always in the current
+  format.
 - A tile without a version has version 0 and no manifest: nothing was made there yet. Which tiles may be claimed is fixed in `shared/src/province.rs`: all that the province of
   Groningen touches, and those that have a version.
+
+## Conversion
+
+When the format of the tiles changes, the server translates them itself (`server/src/convert.rs`, with `shared/src/old.rs`). It starts with the server, runs beside everything
+else and does one tile at a time, `base` too; tiles that somebody has claimed go first. It can be stopped at any moment and goes on at the next start.
+
+- Only the **list** of a tile is written again. The packs with models and the pictures stay as they are, so nobody downloads them again.
+- The new list becomes the next version, with `converted_from`: the number of the version with the same content. `by`, `at` and `note` stay those of who made that content, and it
+  counts as nobody's work. Versions of before stay as they are; restoring one converts it first.
+- **Until then the tile is locked**: `POST /claims` and `POST /publish` refuse it with 403 `not_allowed`. `GET /tiles` says `unconverted: true`, and the editor and the page show it.
+  A list in another format than the current one is refused with 400 `bad_request`, whoever sends it.
+- **Claims stay**, and so does work that was not published. An editor that has version 7 of a tile and sees version 8 with `converted_from: 7` knows that it has the same content: it
+  takes over the number, translates what is on that computer in the same way, and the work goes on. When somebody published after the conversion, there is no such number for the version
+  here, and the work is overtaken as always.
+- A tile that **cannot be converted**, because it has something that the translation does not know, stays as it is, and locked. The reason is in the log, and for admins in `problem` of
+  `GET /tiles`; others only hear there that it is so. The others go on. It is tried again at the next start. When the storage does not answer, the server tries again after half a minute, and then ever less often.
+- `groningen-map-server check` only reads: it says for every tile whether it can be converted, and what of it gets lost. It also works before the update, beside a server of
+  before.
+
+`protocol` of `GET /me` is another number since this format, 2. Editors that know only 1 stop there and say that they must be updated; they can still update themselves. An editor of
+now lets people look at the map of a server with protocol 1, but not work.
 
 ## Checklist
 
@@ -53,9 +76,9 @@ the map, and goes when the person claims the tile there. For the others it stays
 
 | Request | Answer |
 |---|---|
-| `GET /me` | `{"name", "role", "protocol": 1}` |
+| `GET /me` | `{"name", "role", "protocol": 2}` |
 | `GET /tiles` | `{"area": {"x": [a, b], "y": [c, d]}, "rows": [[y, a, b]], "now", "tiles": [Tile]}`; every tile that has a version or a claim. `rows` are the tiles that may be claimed, from column a to b; `area` is the rectangle around them |
-| `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?}]}`, newest first |
+| `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?, "converted_from"?}]}`, newest first |
 | `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`, or `too_many`. Claiming again what is yours renews it |
 | `POST /claims/release` `{"tiles": [ids]}` | `{"released": [ids]}`; own claims; an admin may end anybody's |
 | `POST /downloads` `{"blobs": [sha256]}` | `{"expires", "blobs": [{"sha256", "size", "url"}]}`; at most 200. Any role. 404 `not_found` with `"missing"` |
@@ -74,7 +97,8 @@ the map, and goes when the person claims the tile there. For the others it stays
 | `PUT /people/<name>` `{"role"}` | the person |
 | `DELETE /people/<name>` | `{}`; also ends their claims. Their name stays in the history |
 
-`Tile`: `{"id", "version", "manifest": {"sha256", "size"} | null, "by"?, "at"?, "note"?, "claim": Claim | null}`.
+`Tile`: `{"id", "version", "manifest": {"sha256", "size"} | null, "by"?, "at"?, "note"?, "claim": Claim | null, "converted_from"?, "unconverted"?: true, "problem"?}`; see
+"Conversion" for the last three.
 `Claim`: `{"tile", "by", "since", "until", "note"?}`.
 `Feedback`: `{"id", "at": [x, y, z], "text", "by", "made", "resolved"?: {"by", "at", "note"?}}`.
 
@@ -100,11 +124,11 @@ file is there with that size and checksum.
 
 ## A version of a tile
 
-The manifest is JSON, compressed with zstd, stored as a blob like all others.
+The manifest is JSON, compressed with zstd, stored as a blob like all others. At most 64 MiB unpacked.
 
 ```json
 {
-  "format": "groningen-tile-1",
+  "format": "groningen-tile-2",
   "tile": "16984-10641",
   "outline": [[-468.274, -582.197], [265.612, -569.866], [253.256, 162.195], [-480.518, 149.865]],
   "packs": {},
@@ -118,18 +142,59 @@ The manifest is JSON, compressed with zstd, stored as a blob like all others.
 
 - **outline**: the corners, for other programs; the editor computes them. `base` has none.
 - **packs**: SHA-256 -> `{"size", "raw", "shared"?}`: the files with the models, packed and unpacked size. `shared`: other tiles use it too.
-- **objects**: `{"id", "class", "group", "name"?, "pos", "rot"?, "scale"?, "shape"?, "nodes"?, "fields"}` in coordinates of the map. `rot` has the
-  x, y and z axis of the object as directions in the map, one after another, without scale. A light is an object of class `SpotLight`, which shines along its y axis, or `PointLight`. Ground, roads and all else that was cut on the borders stands at the origin of its tile (`Tile::origin`, whole metres), so that its points are small numbers.
-- **shapes**: name -> `{"blob", "at", "vertices", "indices", "parts", "collision_node"?, "billboard"?, "script"?}`. `blob` is one of `packs`; unpacked, the model starts at
-  byte `at` with its points and then its indices, in columns.
+- **objects**: `{"id", "kind", "group"?, "name"?, "pos", "rot"?, "scale"?, "shape"?, "nodes"?, "fields"}` in coordinates of the map. `rot` has the
+  x, y and z axis of the object as directions in the map, one after another, without scale. Ground, roads and all else that was cut on the borders stands at the origin of its tile (`Tile::origin`, whole metres), so that its points are small numbers.
+- **shapes**: name -> `{"blob", "at", "vertices", "indices", "parts", "script"?}`. `blob` is one of `packs`; unpacked, the model starts at
+  byte `at` with its points and then its indices, in columns. A part with `detail` -1 is not drawn: it is what cars hit.
 - **Points** are 24 bytes: position 3 x f32, normal 2 x i16 octahedral, uv 2 x f32; so six numbers of 32 bits. **Indices** are u32. Both are stored as columns: of every number the
   difference with that of the row before (wrapping), and then of each of the numbers the lowest byte of all rows, the second byte of all rows, and so on. Neighbours differ
   little, so most of these bytes are zero and pack well. All little-endian. `into_columns` in `editor/src/tile.rs` is this in ten lines.
 - A **pack** is one zstd frame of at most 32 MiB unpacked, unless one model alone is larger. A new version keeps the packs of the version before for what did not change.
-- **materials**: name -> definition, complete for this tile. **files**: path in the level -> `{"blob", "size", "zstd"?}`: textures.
-- **loose**: the part of labels, signals and parking places that lies in this tile.
+- **materials**: name -> fields, complete for this tile. **files**: path in the map -> `{"blob", "size", "zstd"?}`: pictures.
+- **loose**: the part of the JSON files of the map that lies in this tile: `labels.json`, `signals.json`, `parking.json` (docs/rules.md says what is in it), and in `base` `about.json`.
+- **plans**: name -> `{"format", "blob", "size", "zstd"?}`, left out when there are none: what parts of the tile were made from. The models that came out of it are in the tile as
+  always, so who does not know the format of a plan still sees everything. At most 8; names and formats are at most 32 lower case letters, digits, `-` and `_`. The server and the editor do not look
+  inside. An editor that does not know the format of a plan keeps it as it is and lets nobody claim, change or publish that tile: the models would no longer fit the plan. **No editor
+  knows any format yet**.
 
 Two tiles may use one name or one object number for different things. What is loaded second then gets another one in the open map.
 
-Whoever loads a tile must not trust it: other people made it. The editor refuses one with objects of a class that a map does not need, with fields that BeamNG would run or read a
-file by, with paths outside the level, or with numbers that do not fit (`tile::read`).
+### Kinds of objects
+
+A kind has these fields and no others. All of them can be left out. Colours are red, green and blue from 0 to 1, as on a screen. `key`, which all have, is for the build file that made an
+object: it finds it again by this.
+
+| Kind | Fields |
+|---|---|
+| `model` | `collision`: `none`, `simple` (the parts with detail -1) or `mesh` (what is drawn). `night_glow`: the colour in which it shines at night, for materials with `glow_by_object`. `signal`: which traffic light of `signals.json` it is. `color`, `color_2`, `color_3`: for materials with `color_by_object` |
+| `road` | Where traffic drives; not drawn. `nodes` has the middle and the width of it. `one_way`, `lanes_left`, `lanes_right`, `speed_limit` in metres per second, `drivability` from 0 to 1, `gated`, `material` |
+| `water` | A block of 1 x 1 x 1 m times `scale`. `color`, `underwater_color`, `clarity`, `waves`, `ripples`, `foam`, `reflectivity` |
+| `spot_light` | Shines along its y axis. `color`, `brightness`, `intensity`, `range` in metres, `inner_angle` and `outer_angle` in degrees, `shadows`, `on`: `night`, `always` or `never` |
+| `point_light` | The same, with `radius` in the place of `range` and the angles |
+| `start` | Where one who opens the map can begin |
+
+Only in `base`: `group` (`automatic_ground`), `sky` (`brightness`, `shadow_distance`, `scattering`), `sun` (`latitude`, `longitude`, `axis_tilt`, `time`), `fog` (`color`, `density`, `height`,
+`visible_distance`), `clouds` (`color`, `coverage`, `height`, `wind_speed`) and `plane`, flat ground without end (`material`, `picture_size` in metres).
+
+### Fields of a material
+
+| | |
+|---|---|
+| Colour | `color` (with opacity as the fourth number), `color_map`, `opacity`, `opacity_map` |
+| Surface | `normal_map`, `normal_strength`, `roughness`, `roughness_map`, `metallic`, `metallic_map`, `coat`, `coat_roughness`, `coat_map`, `mirrors_sky` |
+| From close by | `detail_scale`, and `detail_color_`, `detail_normal_`, `detail_roughness_` and `detail_opacity_`, each with `map` and `strength` |
+| See-through | `cutoff`: not drawn where the opacity is lower, 0 to 255. `blend`: mixed with what is behind it, `alpha`, `premultiplied` or `add`; `depth_write`: and still hides what is drawn later |
+| Sides and shadow | `two_sided`, `shadows` |
+| Light | `glow`, `glow_color`, `glow_nits`, `glow_map`, `glow_by_object` |
+| Colour of the object | `color_by_object`, `color_by_object_map` |
+| For cars | `surface`: what it is to drive on, such as `asphalt` or `grass` |
+
+All that ends in `map` is the path of a picture in the map, such as `art/generated/tex/brick.png`.
+
+### Reading one
+
+Whoever loads a tile must not trust it: other people made it. `Manifest::check` in `shared/src/tile.rs` allows only the kinds and fields above, with values that fit, only paths that stay
+in the map and name a picture, and only possible numbers; `tile::read` in the editor also checks the packs and the models. So nothing in a tile can be a script, or name a file to read.
+
+**`groningen-tile-1`** is the format of before, with the names of the game for which the map was made first. `shared/src/old.rs` is the only place that knows them. The editor still
+reads it, checks it as strictly as before the translation, and then once more as every other tile. Nothing writes it any more.

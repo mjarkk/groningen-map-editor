@@ -3,11 +3,12 @@ import type { Area, Row, TileId, TileState } from './api'
 export const BASE: TileId = 'base'
 const ZOOM = 15
 
-/** Nothing published yet, free to claim, claimed by this person, claimed by somebody else. */
-export type Kind = 'empty' | 'free' | 'yours' | 'taken'
+/** Nothing published yet, free to claim, waiting for its conversion, claimed by this person, claimed by somebody else. */
+export type Kind = 'empty' | 'free' | 'waiting' | 'yours' | 'taken'
 
 export function kindOf(tile: TileState | undefined, me: string): Kind {
   if (tile?.claim) return tile.claim.by === me ? 'yours' : 'taken'
+  if (tile?.unconverted) return 'waiting'
   return tile?.version ? 'free' : 'empty'
 }
 
@@ -31,8 +32,9 @@ export function timeLeft(seconds: number): string {
 
 /** What a square says about itself, in words. */
 export function describe(tile: TileState | undefined, me: string, now: number): string {
-  const version = tile?.version ? `version ${tile.version}` : 'empty, no version yet'
-  if (!tile?.claim) return tile?.version ? `free, ${version}` : version
+  const waits = tile?.unconverted ? ', waits for its conversion' : ''
+  const version = tile?.version ? `version ${tile.version}${waits}` : 'empty, no version yet'
+  if (!tile?.claim) return tile?.version && !waits ? `free, ${version}` : version
   const { by, until } = tile.claim
   const who = by === me ? 'claimed by you' : `claimed by ${by}`
   return `${who}, ${timeLeft(until - now)} left, ${version}`

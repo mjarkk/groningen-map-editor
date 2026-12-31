@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use editor::{
-    checkout, desktop, divide, hand_out, level,
+    checkout, desktop, divide, hand_out,
     library,
     mcp,
     online,
@@ -17,7 +17,7 @@ use editor::{
     sandbox,
     session::Session,
     store::{PackWriter, Project},
-    stream, system, tile, ui, update,
+    system, tile, ui, update,
 };
 
 const USAGE: &str = "\
@@ -27,10 +27,6 @@ Without a command it opens its window, which starts the MCP server for agents.
   --install                                add the app to the application menu, or update it
   --version                                which release this is
   update                                   install the latest release when it is newer. The window does that by itself
-  export <project> <level folder> [--all-at-once]
-                                           write the BeamNG level; a map too large to load at once loads by
-                                           distance, unless --all-at-once (for tools that work on the level first)
-  stream <level folder>                    split a level that was written --all-at-once, to load by distance
   store <project> <folder> <outlines>      divide a whole map into tiles and store them in a new folder, for the first time
                                            that it goes to the server. The project stays as it is. <outlines> holds the
                                            buildings as GeoJSON (*pand.geojson, RD New), so that no house is cut
@@ -45,7 +41,7 @@ Without a command it opens its window, which starts the MCP server for agents.
                                            Stops after half an hour without requests, or 5 minutes when
                                            the program that started it is gone
 
-<project> is a project folder, of this program or of Agentic BeamNG Maps. For tests: AGENTIC_VIDEO_MB limits the video memory, AGENTIC_PORT sets the port of
+<project> is a project folder. For tests: AGENTIC_VIDEO_MB limits the video memory, AGENTIC_PORT sets the port of
 the window, GME_SERVER the address of the server and GME_RELEASES a stand-in for GitHub on this computer.";
 
 fn main() -> ExitCode {
@@ -115,7 +111,11 @@ fn store(project: &Path, folder: &Path, outlines: &Path, start: Instant) -> Resu
         return Err(anyhow!("{} is not empty", folder.display()));
     }
     std::fs::create_dir_all(folder)?;
-    let (_, before) = Project::open(project)?;
+    let (from, before) = Project::open(project)?;
+    let unknown = from.before.map(|left| left.unknown).unwrap_or_default();
+    if !unknown.is_empty() {
+        return Err(anyhow!("the project has what this version does not know: {}", shared::old::listed(&unknown)));
+    }
     let buildings = divide::Buildings::read(outlines)?;
     say(format!(
         "{} buildings stand across a border",
@@ -126,7 +126,7 @@ fn store(project: &Path, folder: &Path, outlines: &Path, start: Instant) -> Resu
     let stored = tile::store(&world, &project.join("level"), folder, &say)?;
     let checked = folder.join("check");
     std::fs::create_dir_all(checked.join("level"))?;
-    let again = tile::open_all(folder, &world.level, &checked);
+    let again = tile::open_all(folder, &checked);
     std::fs::remove_dir_all(&checked)?;
     let again = again?;
     say("read back".into());
@@ -178,22 +178,6 @@ fn run(args: &[&str]) -> Result<()> {
                 None => println!("{}", update::describe(&update::State::Newest)),
             }
         }
-        ["export", project, out, rest @ ..] if matches!(rest, [] | ["--all-at-once"]) => {
-            let (project, world) = Project::open(Path::new(project))?;
-            let budget = rest.is_empty().then(stream::Budget::default);
-            let out = Path::new(out);
-            let done = level::export_with(&world, &project.dir, out, &world.level, budget)?;
-            println!("{done:?} in {:.1} s", start.elapsed().as_secs_f32());
-        }
-        ["stream", folder] => {
-            let say = |s: String| println!("{s}");
-            let moved = stream::split(Path::new(folder), stream::Budget::default(), &say)?;
-            match moved {
-                0 => println!("The game can load all of it at once: nothing was changed"),
-                n => println!("{n} objects now load by distance"),
-            }
-            println!("in {:.1} s", start.elapsed().as_secs_f32());
-        }
         ["store", project, folder, outlines] => {
             store(Path::new(project), Path::new(folder), Path::new(outlines), start)?;
         }
@@ -203,9 +187,9 @@ fn run(args: &[&str]) -> Result<()> {
                 return Err(anyhow!("{project} is not empty"));
             }
             std::fs::create_dir_all(dir.join("level"))?;
-            let world = tile::open_all(Path::new(folder), "groningen", dir)?;
+            let world = tile::open_all(Path::new(folder), dir)?;
             let pack = PackWriter::create(dir)?;
-            Project::create(dir, "Groningen", &world.level, pack, &world)?;
+            Project::create(dir, "Groningen", pack, &world)?;
             let took = start.elapsed().as_secs_f32();
             println!("{} objects in {took:.1} s", world.objects.len());
         }
@@ -232,7 +216,7 @@ fn run(args: &[&str]) -> Result<()> {
             let done = hand_out::hand_out(&server, &library.blobs(), &dir, &say)?;
             say(format!("{} tiles have a new version with their own ground", done.tiles.len()));
             if !done.left.is_empty() {
-                say(format!("The ground of these is still in base, because somebody has them claimed: {}", online::names(&done.left)));
+                say(format!("The ground of these is still in base, because somebody has them claimed or this program does not know their plan: {}", online::names(&done.left)));
             }
         }
         ["serve", project, rest @ ..] => {

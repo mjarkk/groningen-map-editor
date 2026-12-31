@@ -13,15 +13,12 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::assemble::{self, Assembled};
 use crate::files::{self, Edited};
-use crate::level;
 use crate::library::Library;
 use crate::limits;
-use crate::merge::{self, Merged, Plan};
 use crate::model::{Draft, World};
 use crate::online::Online;
 use crate::render::{Camera, Mode, Picture, Renderer, Role, Shown, View};
 use crate::store::{Project, Settings, Snapshot, hold};
-use crate::stream;
 
 /// An agent that did nothing for this long is no longer shown as present.
 pub const PRESENT: Duration = Duration::from_secs(600);
@@ -123,7 +120,7 @@ pub struct Session {
     /// Held during short work of the program itself, for which long work waits; see `beside`.
     beside: Mutex<()>,
     /// The project folder must stay the same meanwhile.
-    merging: AtomicBool,
+    building: AtomicBool,
     last_save: Mutex<Instant>,
     /// The open project is being closed: no new calls.
     leaving: AtomicBool,
@@ -156,8 +153,8 @@ pub struct BuildFile<'a> {
     pub clear: &'a [PathBuf],
     /// Also takes the place of what others changed.
     pub replace: bool,
-    /// Folder with changed files of the level, handed out by `Session::read_files`.
-    pub level_files: Option<&'a Path>,
+    /// Folder with changed files of the map, handed out by `Session::read_files`.
+    pub map_files: Option<&'a Path>,
 }
 
 /// A flag that goes down again by itself, also after a crash of the work.
@@ -209,7 +206,7 @@ impl Session {
             status: Mutex::new(String::new()),
             busy: AtomicBool::new(false),
             beside: Mutex::new(()),
-            merging: AtomicBool::new(false),
+            building: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             last_save: Mutex::new(Instant::now()),
             held: Mutex::new(None),
@@ -413,7 +410,7 @@ impl Session {
             })
         });
         told.recv().unwrap_or_else(|_| {
-            bail!("an import, export, merge or build is still running; try again when it is done")
+            bail!("a build or work on the tiles is still running; try again when it is done")
         })
     }
 
@@ -462,7 +459,7 @@ impl Session {
         if self.dir().as_ref() == Some(&dir) {
             return Ok(());
         }
-        self.not_merging()?;
+        self.not_building()?;
         let _switching = self.switching.lock();
         if self.unsaved() {
             self.save()?;
@@ -471,6 +468,8 @@ impl Session {
         let held = hold(&dir)?;
         let (project, mut world) = Project::open(&dir)?;
         let name = project.settings.name.clone();
+        let from_before = project.before.as_ref().map(|left| (left.unknown.clone(), project.kept_as()));
+        project.keep_before().context("the map must be converted for this version, and no copy of it as it is now could be made first")?;
         self.online.attach(&dir, &mut world, &self.library)?;
         let mut slot = self.project.lock();
         *slot = Some(project);
@@ -482,31 +481,30 @@ impl Session {
             .values_mut()
             .for_each(|a| (a.seen, a.focus) = (None, None));
         *self.last_save.lock() = Instant::now();
-        self.say(format!(
-            "Opened {name} in {:.1} s",
-            start.elapsed().as_secs_f32()
-        ));
+        let mut said = format!("Opened {name} in {:.1} s", start.elapsed().as_secs_f32());
+        if let Some((unknown, kept)) = from_before {
+            // Not at the first change: by then somebody may have looked at the folder with an editor of before.
+            if let Err(e) = self.save_unsaid() {
+                said += &format!(". It is still in the format of before, because saving failed: {e:#}");
+            }
+            said += &format!(". It was converted for this version; as it was before, it is in the folder {kept}");
+            if !unknown.is_empty() {
+                let lost = shared::old::listed(&unknown);
+                crate::desktop::tell(format!("Left out of the map, because this version does not know it: {lost}. The map as it was before is in {}", dir.join(&kept).display()));
+                said += &format!(". Not known any more, so left out: {lost}");
+            }
+        }
+        self.say(said);
         Ok(())
     }
 
-    /// Where the map goes over what BeamNG can take.
-    pub fn limits(&self) -> Result<limits::Limits> {
+    /// How heavy the map is for a graphics card.
+    pub fn limits(&self) -> Result<Vec<String>> {
         let world = self.world()?;
         let dir = self.dir().context("no project is open")?;
         // A copy of the lists, so that reading the textures stops nobody.
         let frozen = world.read().frozen();
         Ok(limits::of(&frozen, &dir))
-    }
-
-    /// How much of the map the game has loaded around a car; none when it loads all of it at once.
-    pub fn room(&self) -> Result<Option<stream::Room>> {
-        let world = self.world()?;
-        let dir = self.dir().context("no project is open")?;
-        if limits::at_once(&dir) {
-            return Ok(None);
-        }
-        let frozen = world.read().frozen();
-        Ok(stream::room(&frozen, stream::Budget::default()))
     }
 
     pub fn save(&self) -> Result<f32> {
@@ -528,9 +526,9 @@ impl Session {
         Ok(start.elapsed().as_secs_f32())
     }
 
-    fn not_merging(&self) -> Result<()> {
-        if self.merging.load(Ordering::Acquire) {
-            bail!("a level is being merged into this project; wait until that is done");
+    fn not_building(&self) -> Result<()> {
+        if self.building.load(Ordering::Acquire) {
+            bail!("a build is going into this project; wait until that is done");
         }
         Ok(())
     }
@@ -557,68 +555,47 @@ impl Session {
         self.project.lock().as_ref().is_some_and(|p| p.settings.new_versions)
     }
 
-    /// `all_at_once`: every object in the level file, for tools that work on the level before the game gets it.
-    pub fn export(
-        &self,
-        out: &Path,
-        level: Option<&str>,
-        all_at_once: bool,
-    ) -> Result<level::Exported> {
-        self.exclusive(|| {
-            self.say("Exporting");
-            self.look_outside()?;
-            let world = self.world()?;
-            let dir = self.dir().context("no project is open")?;
-            let start = Instant::now();
-            // A copy of the lists, so that agents can go on editing.
-            let frozen = world.read().frozen();
-            let budget = (!all_at_once).then(stream::Budget::default);
-            let done =
-                level::export_with(&frozen, &dir, out, level.unwrap_or(&frozen.level), budget)?;
-            let mut said = format!(
-                "Exported to {} in {:.1} s",
-                out.display(),
-                start.elapsed().as_secs_f32()
-            );
-            if done.streamed > 0 {
-                said += ". The map is too large to load at once: the game loads it by distance";
-            }
-            if let Some(w) = limits::of(&frozen, &dir).warnings.first() {
-                said = format!("{said}. Warning: {w}");
-            }
-            self.say(said);
-            Ok(done)
-        })
-    }
-
-    /// Adds a BeamNG level to the open project as one change; with `dry_run` it only counts.
-    pub fn merge(&self, by: &str, from: &Path, dry_run: bool) -> Result<Merged> {
-        let say = |s| self.say(format!("Merging: {s}"));
-        self.put_in(by, dry_run, |_, dir| {
-            let level = merge::read(from, dir, &say)?;
-            Ok(move |world: &World, dir: &Path| merge::plan(world, dir, &level))
-        })
-    }
-
-    /// Adds the meshes and placements of a build file, in the place of what an earlier version of it added.
+    /// Adds the meshes and placements of a build file, in the place of what an earlier version of it added. While the long work goes on
+    /// neither the world nor the project is held: the window, the agents and saving go on.
     pub fn build(&self, by: &str, what: &BuildFile, dry_run: bool) -> Result<Assembled> {
         let BuildFile { file, clear, .. } = *what;
         let say = |s| self.say(format!("Building: {s}"));
-        let edited = what.level_files.map(Edited::read).transpose()?;
-        self.put_in(by, dry_run, |world, dir| {
+        let edited = what.map_files.map(Edited::read).transpose()?;
+        self.exclusive(|| {
+            let _building = Raised::raise(&self.building).context("another build is running")?;
+            let world = self.world()?;
+            let dir = self.dir().context("no project is open")?;
+            let start = Instant::now();
+            self.look_outside()?;
             let scene = assemble::read(file)?;
-            scene.missing(world)?;
+            scene.missing(&world.read().frozen())?;
             let clearing = assemble::Clearing::read(clear)?;
-            let made = scene.shapes(dir, &say)?;
-            Ok(move |world: &World, dir: &Path| {
-                let plan = clearing.around(world, |w| {
-                    assemble::plan(w, dir, &scene, &made, what.replace)
-                })?;
-                match &edited {
-                    Some(e) => plan.with_files(world, e),
-                    None => Ok(plan),
+            let made = scene.shapes(&dir, &say)?;
+            for _ in 0..5 {
+                let frozen = world.read().frozen();
+                let plan = clearing.around(&frozen, |w| assemble::plan(w, &dir, &scene, &made, what.replace))?;
+                let plan = match &edited {
+                    Some(e) => plan.with_files(&frozen, e)?,
+                    None => plan,
+                };
+                if dry_run {
+                    self.say("Counted, nothing was changed");
+                    return Ok(plan.count());
                 }
-            })
+                // Before the change itself, so that nobody sees a surface without its picture.
+                plan.copy_files(&dir)?;
+                if !self.world().is_ok_and(|w| Arc::ptr_eq(&w, &world)) {
+                    bail!("another project was opened meanwhile; nothing was added");
+                }
+                let why = plan.why();
+                let done = plan.commit(&mut world.write(), by, &why)?;
+                if let Some(done) = done {
+                    let took = start.elapsed().as_secs_f32();
+                    self.say(format!("Done in {took:.1} s: {why}"));
+                    return Ok(done);
+                }
+            }
+            bail!("others keep changing the same models or materials; nothing was added, try again")
         })
     }
 
@@ -640,7 +617,7 @@ impl Session {
         Ok(())
     }
 
-    /// Writes the files of the level as they are now, saved or not, to an own folder. Gives their names.
+    /// Writes the files of the map as they are now, saved or not, to an own folder. Gives their names.
     pub fn read_files(&self, folder: &Path) -> Result<Vec<String>> {
         self.look_outside()?;
         let files = self.world()?.read().files.clone();
@@ -672,53 +649,13 @@ impl Session {
         Ok((world.change(by, why, draft)?.rev, names))
     }
 
-    /// `prepare` does the long work and gives what makes a plan of it, again when others changed something meanwhile. None of
-    /// this holds the world or the project: the window, the agents and saving go on.
-    fn put_in<P: Plan, F: Fn(&World, &Path) -> Result<P>>(
-        &self,
-        by: &str,
-        dry_run: bool,
-        prepare: impl FnOnce(&World, &Path) -> Result<F>,
-    ) -> Result<P::Done> {
-        self.exclusive(|| {
-            let _merging = Raised::raise(&self.merging).context("another merge is running")?;
-            let world = self.world()?;
-            let dir = self.dir().context("no project is open")?;
-            let start = Instant::now();
-            self.look_outside()?;
-            let frozen = world.read().frozen();
-            let plan = prepare(&frozen, &dir)?;
-            for _ in 0..5 {
-                let frozen = world.read().frozen();
-                let plan = plan(&frozen, &dir)?;
-                if dry_run {
-                    self.say("Counted, nothing was changed");
-                    return Ok(plan.count());
-                }
-                // Before the change itself, so that nobody sees a surface without its picture.
-                merge::copy_files(&dir, plan.copies())?;
-                if !self.world().is_ok_and(|w| Arc::ptr_eq(&w, &world)) {
-                    bail!("another project was opened meanwhile; nothing was added");
-                }
-                let why = plan.why();
-                let done = plan.commit(&mut world.write(), by, &why)?;
-                if let Some(done) = done {
-                    let took = start.elapsed().as_secs_f32();
-                    self.say(format!("Done in {took:.1} s: {why}"));
-                    return Ok(done);
-                }
-            }
-            bail!("others keep changing the same models or materials; nothing was added, try again")
-        })
-    }
-
     pub(crate) fn exclusive<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.closing() {
             bail!("the program is closing");
         }
         let running = {
             let _beside = self.beside.lock();
-            Raised::raise(&self.busy).context("an import, export or merge is still running")?
+            Raised::raise(&self.busy).context("a build or work on the tiles is still running")?
         };
         let done = work();
         drop(running);
@@ -904,7 +841,7 @@ mod tests {
             camera: Camera::above(0.0, 0.0, 0.0, 10.0),
             width: 16,
             height: 16,
-            mode: Mode::Game,
+            mode: Mode::Full,
             marked: vec![],
             lines: vec![],
             flats: vec![],

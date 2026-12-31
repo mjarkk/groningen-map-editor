@@ -31,6 +31,10 @@ export interface TileState {
   at?: number
   note?: string
   claim: Claim | null
+  /** It is in the format of before. Nobody can work on it until the server has converted it. */
+  unconverted?: boolean
+  /** Why the server cannot do that. Only admins hear the reason itself. */
+  problem?: string
 }
 
 /** First and last column and row. */
@@ -58,6 +62,8 @@ export interface Version {
   at: number
   note: string
   restored_from?: number
+  /** It has the content of that version, in the current format. */
+  converted_from?: number
 }
 
 export interface Person {

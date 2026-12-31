@@ -169,12 +169,12 @@ async fn the_number_changes_with_the_tiles_and_with_nothing_else() {
     differs!("another note");
     bench.claim(OWNER, &[A]).await.refused(409, "taken");
     same!("a refusal");
-    bench.store(&kim, &[b"x", b"y"]).await;
+    bench.store(&kim, &[&list("x"), &list("y")]).await;
     tell(&bench, &kim, vec![agent("painter")]).await;
     bench.person("noor", Role::Member).await;
     same!("uploads, presence and people");
     bench
-        .publish_more(&kim, &[(A, 0, b"x")], json!({"keep": true}))
+        .publish_more(&kim, &[(A, 0, &list("x"))], json!({"keep": true}))
         .await
         .good::<Published>();
     differs!("a version");
@@ -186,7 +186,7 @@ async fn the_number_changes_with_the_tiles_and_with_nothing_else() {
     bench.claim(OWNER, &[A]).await.good::<Claims>();
     differs!("a claim");
     bench
-        .publish(OWNER, &[(A, 1, b"y")])
+        .publish(OWNER, &[(A, 1, &list("y"))])
         .await
         .good::<Published>();
     differs!("a version");

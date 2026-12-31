@@ -58,8 +58,8 @@ pub fn is_running(pid: u32) -> bool {
     }
 }
 
-/// Every process: its number, that of its parent and its file name.
-fn processes() -> Vec<(u32, u32, String)> {
+/// Every process: its number and that of its parent.
+fn processes() -> Vec<(u32, u32)> {
     let mut all = vec![];
     // Sound: the structure says its own size, and the handle is closed at the end.
     unsafe {
@@ -71,20 +71,12 @@ fn processes() -> Vec<(u32, u32, String)> {
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(list, &mut entry);
         while more != 0 {
-            let name = &entry.szExeFile;
-            let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-            let name = String::from_utf16_lossy(&name[..end]);
-            all.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID));
             more = Process32NextW(list, &mut entry);
         }
         CloseHandle(list);
     }
     all
-}
-
-/// File names of the running programs.
-pub fn programs() -> Vec<String> {
-    processes().into_iter().map(|p| p.2).collect()
 }
 
 /// Whether the program that started this one is gone. Ask once at the start.

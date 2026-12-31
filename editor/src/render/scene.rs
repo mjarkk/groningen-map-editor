@@ -4,9 +4,9 @@ use std::sync::Arc;
 use glam::{Affine3A, Mat4, Vec3, Vec4, Vec4Swizzles};
 
 use super::parts::{PartFacts, level_bytes};
-use super::{Camera, GAME_DETAIL, GAME_HEIGHT, Mode, View};
+use super::{Camera, MESH_QUALITY, Mode, SCREEN_HEIGHT, View};
 use crate::cells::{Ball, Cells, Spot};
-use crate::model::{COLLISION_DETAIL, Material, Object, Shape, World};
+use crate::model::{self, COLLISION_DETAIL, Material, Object, Shape, World};
 
 /// An object with a shape. Its place among the others stays the same until it changes.
 pub struct Placed {
@@ -39,7 +39,7 @@ pub struct Kind {
     pub levels: Vec<Level>,
 }
 
-/// Path in the level, and whether it holds colours.
+/// Path in the map, and whether it holds colours.
 pub type TextureKey = (Arc<str>, bool);
 
 /// No texture.
@@ -118,13 +118,13 @@ pub struct Batch {
 
 fn water(o: &Object) -> Water {
     let xf = o.transform();
-    let color = o.field("baseColor").and_then(|v| {
+    let color = o.field("color").and_then(|v| {
         let c: Vec<f32> = v
             .as_array()?
             .iter()
-            .map(|c| c.as_f64().unwrap_or(0.0) as f32 / 255.0)
+            .map(|c| c.as_f64().unwrap_or(0.0) as f32)
             .collect();
-        // The file has screen colours, lighting works with linear ones.
+        // The field has screen colours, lighting works with linear ones.
         Some([
             c.first()?.powf(2.2),
             c.get(1)?.powf(2.2),
@@ -275,9 +275,8 @@ impl Scene {
             data(&m.coat_map),
         ]
         .map(|(path, color)| {
-            // The game's own files are not in the project; those surfaces show their plain colour.
-            let Some(path) = path.as_ref().and_then(|p| world.local_path(p)) else { return NONE };
-            let key: TextureKey = (path.into(), color);
+            let Some(path) = path else { return NONE };
+            let key: TextureKey = (path.as_str().into(), color);
             *self.texture_of.entry(key).or_insert_with_key(|key| {
                 self.textures.push(key.clone());
                 self.textures.len() as u32 - 1
@@ -327,7 +326,7 @@ impl Scene {
     }
 
     fn place(&mut self, world: &World, o: &Object) {
-        if &*o.class == "WaterBlock" {
+        if o.kind == model::Kind::Water {
             self.water.insert(o.id, water(o));
         }
         let Some(name) = &o.shape else { return };
@@ -361,7 +360,7 @@ impl Scene {
     }
 
     /// What is in sight, grouped so that copies of a model are drawn together. `detail` below 1 takes simpler versions of the models than
-    /// the game does.
+    /// usual.
     pub fn visible(
         &self,
         clip: &Mat4,
@@ -372,11 +371,11 @@ impl Scene {
         let camera: &Camera = &view.camera;
         let eye = camera.eye;
         let pixels_per_metre = match camera.flat {
-            Some(h) => GAME_HEIGHT / h,
-            None => GAME_HEIGHT / (2.0 * (camera.fov.to_radians() / 2.0).tan()),
+            Some(h) => SCREEN_HEIGHT / h,
+            None => SCREEN_HEIGHT / (2.0 * (camera.fov.to_radians() / 2.0).tan()),
         };
         // Pixels that a metre covers, one metre from the eye.
-        let scale = pixels_per_metre * GAME_DETAIL * detail;
+        let scale = pixels_per_metre * MESH_QUALITY * detail;
         let away = |d: f32| if camera.flat.is_some() { 1.0 } else { d.max(0.1) };
         let hidden = view.mode == Mode::Collision;
         // A little to spare, for what is lost by rounding.
@@ -470,7 +469,7 @@ mod tests {
         let object = |id: u64, shape: &str, x: f64| {
             let o = Object {
                 id,
-                class: "TSStatic".into(),
+                kind: model::Kind::Model,
                 group: "".into(),
                 name: String::new(),
                 pos: [x, 0.0, 0.0],

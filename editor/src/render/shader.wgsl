@@ -7,7 +7,7 @@ struct View {
     eye: vec4f,
     sun: vec4f,
     shadow: array<mat4x4f, 2>,
-    // width, height, mode (0 game, 1 clay, 2 marked objects only in colour), shadows on
+    // width, height, mode (0 full, 1 clay, 2 marked objects only in colour), shadows on
     size: vec4f,
 };
 struct Surface {
@@ -128,7 +128,7 @@ fn sky(dir: vec3f) -> vec3f {
     return base + vec3f(1.0, 0.92, 0.78) * glow;
 }
 
-// ACESFitted of the game (common/postFx/hdr/ACES.h.hlsl); the light below is measured with it from recorded gameplay.
+// ACES, fitted. The strength of the light below goes with it.
 fn finish(color: vec3f, world: vec3f) -> vec3f {
     // eye.w is 0 for a map view, which has no distance to look through.
     let distance = length(world - view.eye.xyz) * view.eye.w;
@@ -157,7 +157,6 @@ fn finish(color: vec3f, world: vec3f) -> vec3f {
 
     if HOLES && surface.factors.z >= 0.0 && alpha < surface.factors.z { discard; }
 
-    // The same mix as defaultMat.hlsl of the game.
     var texel = vec3f(1.0);
     if has(1u) { texel = base; }
     if has(32u) { texel = saturate(texel + (detail * 2.0 - 1.0) * surface.detail_strength.x); }
@@ -259,7 +258,7 @@ struct WaterOut { @builtin(position) clip: vec4f, @location(0) world: vec3f, @lo
     let eye = normalize(view.eye.xyz - w.world);
     let mirror = reflect(-eye, n);
     let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, eye), 0.0), 4.0);
-    // The game's canal water is a dim olive mirror: it reflects houses and quays more than open sky, and mud shows through.
+    // Water of canals is a dim olive mirror: it reflects houses and quays more than open sky, and mud shows through.
     let above = sky(vec3f(mirror.xy, abs(mirror.z)));
     let dim = mix(vec3f(dot(above, vec3f(0.2126, 0.7152, 0.0722))), above, 0.2) * vec3f(0.97, 1.0, 0.82);
     let body = w.color.rgb + vec3f(0.020, 0.024, 0.012);

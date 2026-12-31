@@ -66,7 +66,7 @@ at its shaders, look there first: without them a program cannot draw. The progra
 On Windows itself it is `cargo build --release --locked -p editor`, with the Visual Studio Build Tools. All tests passed like that on Windows Server 2025 on 30 December 2026, with a whole
 update and the shortcut in the start menu. **Nobody has opened its window on Windows yet**, nor started a program of the builder there.
 
-The faults that only Windows showed, for whoever changes this code: names of files in the map have `/` in them, so make them with `level::relative` and never from the text of a path; and a
+The faults that only Windows showed, for whoever changes this code: names of files in the map have `/` in them, so make them with `files::relative` and never from the text of a path; and a
 program with a window has no output by itself, so `system::look_for_terminal` takes the terminal only when nobody else reads what it prints.
 
 Without a signature Windows warns people about every new version. A certificate costs about 150 to 300 dollars a year; Microsoft's cheaper Artifact Signing takes companies in

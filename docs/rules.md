@@ -35,27 +35,29 @@ tiles of others.
 
 ## Parking places
 
-The places themselves do belong in the map, marked correctly: the game parks its own cars there.
+The places themselves do belong in the map, marked correctly, so that whoever uses the map can put cars there.
 
-- Mark the places that are there in reality. Each place for one car is one entry in `parkingSpots` of `city.sites.json`. Get that file with `project` and
-  `do: "read_files"`, and bring it back with `do: "write_files"`.
-- `pos` is the middle of the place, on the ground. `scl` is [width, length, height], for most places [2.4, 5.2, 3].
-- `rot` is [0, 0, -sin(a/2), cos(a/2)], where `a` is how far the place is turned counterclockwise, seen from above. At 0 its length runs north. Mind the minus.
+- Mark the places that are there in reality. Each place for one car is one entry in the list `parking.json`, such as
+  `{"name": "station_1", "pos": [12.5, 80, 1.2], "size": [2.4, 5.2, 3], "yaw": 30}`. Get that file with `project` and `do: "read_files"`, and bring it back with
+  `do: "write_files"`.
+- `pos` is the middle of the place, on the ground. `size` is [width, length, height], for most places [2.4, 5.2, 3].
+- `yaw` is how many degrees the place is turned counterclockwise, seen from above. At 0 its length runs north.
 - An entry lies exactly on the place that the ground shows, with its lines or paving. It does not overlap another one, and does not lie in a driving lane, on a
   cycle path or in front of an entrance. Compare it with a `look` from above with `show: ["roads"]`, which draws the entries in purple.
-- Take the other fields from an entry nearby, and give each a `name` and an `oldId` that no other has.
+- Give each a `name` that no other has. `chance`, from 0 to 1, is how often a car stands there; take it from an entry nearby.
 - When you move or remove places on the ground, change their entries as well.
 
 ## Lights
 
 What gives light in reality has a light in the map, so that it shows where light comes from and where it goes. A light is an object of its own, beside the model of the lamp: a
-`SpotLight` for what shines to one side, a `PointLight` for what shines all around, such as a globe.
+`spot_light` for what shines to one side, a `point_light` for what shines all around, such as a globe.
 
 - Put it where the light comes out: just below the head of a street lamp, not in its foot. A lamp with two heads has two lights.
 - Aim it as in reality, with `aim` of the tool `edit`: [0, 0, -1] is straight down. A street lamp or lantern does not shine upwards; a spot in the ground in front of a facade does.
-- `outerAngle` is how wide it shines and `innerAngle` its brightest part, in degrees from edge to edge. `range` is how far a SpotLight reaches, `radius` a PointLight, in metres.
+- `outer_angle` is how wide it shines and `inner_angle` its brightest part, in degrees from edge to edge. `range` is how far a spot_light reaches, `radius` a point_light, in metres.
+- `on` is `night`, `always` or `never`.
 - Copy a light nearby of the same kind of lamp with `do: "copy"` and a `pos`: that takes over its direction and all its fields.
-- A lamp that shines already gets no second light: look for one first with `find` and `class: "SpotLight"`, or "PointLight".
+- A lamp that shines already gets no second light: look for one first with `find` and `kind: "spot_light"`, or "point_light".
 - When you move, turn or remove a lamp, do the same with its light.
 - Look at the result with `look` and `show: ["lights"]`: a cone shows where a light shines and how wide, a globe that it shines all around.
 
@@ -66,4 +68,4 @@ Everybody downloads the map, and the card has to hold it.
 - Use materials and textures that are there already.
 - Place copies of one model instead of many models that are alike.
 - Use few triangles where nobody comes close.
-- Make textures no larger than anyone sees, with sides that are powers of two from 16 to 4096.
+- Make textures no larger than anyone sees, and no side longer than 4096.

@@ -89,6 +89,16 @@ CREATE TABLE IF NOT EXISTS active_days (
     uploaded INTEGER NOT NULL,
     PRIMARY KEY (name, day)
 ) STRICT, WITHOUT ROWID;
+-- Lists of tiles that are in the current format. One of which that is not known here waits for `convert.rs`.
+CREATE TABLE IF NOT EXISTS current_lists (manifest TEXT PRIMARY KEY REFERENCES blobs) STRICT, WITHOUT ROWID;
+-- Versions that have the content of another one, in the current format.
+CREATE TABLE IF NOT EXISTS conversions (
+    tile TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    converted_from INTEGER NOT NULL,
+    PRIMARY KEY (tile, version),
+    FOREIGN KEY (tile, version) REFERENCES versions
+) STRICT, WITHOUT ROWID;
 ";
 
 pub fn open(path: &Path) -> Result<Connection, String> {
@@ -99,6 +109,16 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         Ok(other) => Err(format!("it has format {other}, made by a newer server")),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// As it is, also while a server uses it, and one from before: nothing is made or changed.
+pub fn open_to_look(path: &Path) -> Result<Connection, String> {
+    // Not read-only: SQLite then cannot see the changes beside a database that no server has open.
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    db.pragma_update(None, "query_only", true)
+        .map_err(|e| e.to_string())?;
+    Ok(db)
 }
 
 /// Copies the database to a new file. Others may go on using it meanwhile.
@@ -146,6 +166,12 @@ pub fn begin(db: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
 
 pub fn changed(tx: &Transaction) -> rusqlite::Result<u64> {
     tx.query_row("SELECT number FROM changed", [], |row| row.get(0))
+}
+
+/// For what `GET /tiles` gives and no trigger sees.
+pub fn change(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute("UPDATE changed SET number = number + 1", [])
+        .map(drop)
 }
 
 pub fn feedback_changed(tx: &Transaction) -> rusqlite::Result<u64> {

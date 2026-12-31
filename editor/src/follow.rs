@@ -18,7 +18,7 @@ use crate::session::Session;
 
 /// Put in the map at once. Who claims or publishes meanwhile waits for one such part.
 const PART: usize = 4;
-/// Until the next look when somebody uses the tiles, or an export or merge runs.
+/// Until the next look when somebody uses the tiles, or a build runs.
 const IN_USE: Duration = Duration::from_secs(2);
 /// After the first failure; doubles with each that follows.
 const PAUSE: Duration = Duration::from_secs(15);

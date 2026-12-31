@@ -24,12 +24,13 @@ function tile(id: string, version: number, by?: string): TileState {
 }
 
 about('the state of a tile', () => {
-  test('has four kinds', () => {
+  test('has five kinds', () => {
     expect(kindOf(undefined, 'kim')).toBe('empty')
     expect(kindOf(tile('10-20', 0), 'kim')).toBe('empty')
     expect(kindOf(tile('10-20', 3), 'kim')).toBe('free')
     expect(kindOf(tile('10-20', 0, 'kim'), 'kim')).toBe('yours')
     expect(kindOf(tile('10-20', 3, 'noor'), 'kim')).toBe('taken')
+    expect(kindOf({ ...tile('10-20', 3), unconverted: true }, 'kim')).toBe('waiting')
   })
 
   test('is said in words', () => {
@@ -40,6 +41,12 @@ about('the state of a tile', () => {
     )
     expect(describe(tile('10-20', 0, 'kim'), 'kim', 89_990)).toBe(
       'claimed by you, less than a minute left, empty, no version yet',
+    )
+    expect(describe({ ...tile('10-20', 3), unconverted: true }, 'kim', 0)).toBe(
+      'version 3, waits for its conversion',
+    )
+    expect(describe({ ...tile('10-20', 3, 'kim'), unconverted: true }, 'kim', 89_990)).toBe(
+      'claimed by you, less than a minute left, version 3, waits for its conversion',
     )
   })
 })

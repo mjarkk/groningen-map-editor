@@ -9,6 +9,7 @@ use shared::api::Role;
 use crate::api::Fault;
 use crate::claims::Ends;
 use crate::config::{Config, DATABASE};
+use crate::convert::Problems;
 use crate::db;
 use crate::people::{self, Caller};
 use crate::presence::Everybody;
@@ -28,6 +29,7 @@ pub struct Inner {
     pub owner: [u8; 32],
     pub ends: Ends,
     pub present: Everybody,
+    pub problems: Problems,
     /// The page is reached with https.
     pub https: bool,
 }
@@ -96,6 +98,7 @@ impl App {
             owner: sign::sha256(config.owner_token.as_bytes()),
             ends: Ends::default(),
             present: Everybody::default(),
+            problems: Problems::default(),
             https: config.public_url.starts_with("https://"),
         })))
     }

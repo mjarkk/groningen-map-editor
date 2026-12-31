@@ -21,7 +21,7 @@ fn line(a: Vec3, b: Vec3, color: [f32; 4], pixels: f32) -> Line {
     }
 }
 
-/// AI roads: blue for one direction, green for two, with arrows and node marks. With the parking places, in purple.
+/// Roads of the traffic network: blue for one direction, green for two, with arrows and node marks. With the parking places, in purple.
 pub fn roads(
     world: &World,
     around: Vec3,
@@ -30,7 +30,7 @@ pub fn roads(
     flats: &mut Vec<Flat>,
 ) {
     for o in world.around(around.x, around.y, radius).into_iter().filter(|o| o.nodes.len() > 1) {
-        let one_way = o.field("oneWay").is_some_and(|v| v.as_bool() == Some(true));
+        let one_way = o.field("one_way").is_some_and(|v| v.as_bool() == Some(true));
         let color = if one_way {
             [0.05, 0.35, 1.0, 0.45]
         } else {
@@ -270,15 +270,18 @@ pub fn tiles(all: &Overview, camera: &Camera, lines: &mut Vec<Line>) {
 
 /// What there is to say about a tile: who claimed it, and how the copy here differs from the version of everybody.
 fn status(all: &Overview, t: &Shown, coming: bool) -> Vec<String> {
-    let mut said = vec![match &t.claim {
-        Some(c) if all.is_mine(c) => "claimed by you".to_owned(),
-        Some(c) => format!("claimed by {}", c.by),
-        None if t.version == 0 => "empty".to_owned(),
-        None => "free".to_owned(),
-    }];
+    let mut said = vec![];
+    match &t.claim {
+        Some(c) if all.is_mine(c) => said.push("claimed by you".to_owned()),
+        Some(c) => said.push(format!("claimed by {}", c.by)),
+        None if t.version == 0 => said.push("empty".to_owned()),
+        None if t.lock.is_some() => {}
+        None => said.push("free".to_owned()),
+    }
     if t.touched {
         said.push("changed here, not published".to_owned());
     }
+    said.extend(t.lock.as_ref().map(|l| l.short().to_owned()));
     match t.here {
         _ if coming => said.push("downloading".to_owned()),
         None if t.version > 0 => said.push("not on this computer".to_owned()),
@@ -326,6 +329,9 @@ pub fn tile_names(
             Some(by) => vec![format!("{tile} · {by}"), by.to_owned()],
             None => vec![tile.to_string()],
         };
+        if t.lock.is_some() {
+            texts.insert(0, format!("{tile} · locked"));
+        }
         if coming.contains(p) {
             texts.insert(0, format!("{tile} · downloading"));
         }
@@ -487,15 +493,17 @@ pub fn center_of(camera: &Camera) -> (Vec3, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claims::Lock;
+    use crate::model::Kind;
     use shared::api::Claim;
     use shared::grid::Tile;
 
     #[test]
     fn a_light_is_drawn_to_the_side_it_shines() {
         let mut w = World::default();
-        let light = |class: &str, x: f64, rot| Object {
+        let light = |kind: Kind, x: f64, rot| Object {
             id: 0,
-            class: class.into(),
+            kind,
             group: "g".into(),
             name: String::new(),
             pos: [x, 0.0, 6.0],
@@ -521,16 +529,16 @@ mod tests {
             w.commit("a", "", crate::model::Draft { objects: vec![(1, Some(o))], ..Default::default() });
             heights(&w)
         };
-        assert_eq!(put(light(lights::SPOT, 0.0, Some(lights::DOWN))), Some((3.0, 6.0)));
-        let (low, high) = put(light(lights::POINT, 0.0, None)).unwrap();
+        assert_eq!(put(light(Kind::SpotLight, 0.0, Some(lights::DOWN))), Some((3.0, 6.0)));
+        let (low, high) = put(light(Kind::PointLight, 0.0, None)).unwrap();
         assert!((low + high - 12.0).abs() < 1e-4 && low < 6.0, "as far up as down");
-        assert_eq!(put(light(lights::SPOT, 500.0, Some(lights::DOWN))), None, "too far away");
-        assert_eq!(put(light("TSStatic", 0.0, None)), None);
+        assert_eq!(put(light(Kind::SpotLight, 500.0, Some(lights::DOWN))), None, "too far away");
+        assert_eq!(put(light(Kind::Model, 0.0, None)), None);
     }
 
     #[test]
     fn a_tile_says_how_it_is_where_there_is_room() {
-        let [mine, theirs, free] = [[0.0, 0.0], [800.0, 0.0], [0.0, 800.0]].map(Tile::at);
+        let [mine, theirs, free, locked] = [[0.0, 0.0], [800.0, 0.0], [0.0, 800.0], [800.0, 800.0]].map(Tile::at);
         let claim = |by: &str| Some(Claim { tile: shared::grid::Place::Base, by: by.into(), since: 0, until: 0, note: None });
         let known = Shown { version: 2, here: Some(2), ..Default::default() };
         let all = Overview {
@@ -538,7 +546,8 @@ mod tests {
             tiles: [
                 (mine, Shown { claim: claim("kim"), touched: true, ..known.clone() }),
                 (theirs, Shown { claim: claim("sam"), here: Some(1), ..known.clone() }),
-                (free, known),
+                (free, known.clone()),
+                (locked, Shown { lock: Some(Lock::Unconverted(None)), ..known }),
             ]
             .map(|(t, s)| (shared::grid::Place::At(t), s))
             .into(),
@@ -555,6 +564,7 @@ mod tests {
         assert_eq!(inside(mine), [format!("{mine} · claimed by you · changed here, not published")]);
         assert_eq!(inside(theirs), [format!("{theirs} · claimed by sam · older version here")]);
         assert_eq!(inside(free), [format!("{free} · free")]);
+        assert_eq!(inside(locked), [format!("{locked} · locked until the server converted it")]);
         assert!(inside(Tile::at([9000.0, 9000.0])).is_empty(), "nothing is known about it");
 
         let above = |t, high| {
@@ -563,6 +573,7 @@ mod tests {
         };
         assert_eq!(above(theirs, 400.0), [format!("{theirs} · claimed by sam · older version here")]);
         assert_eq!(above(free, 400.0), [free.to_string()], "no word about what is nothing special");
+        assert!(above(locked, 2500.0).contains(&format!("{locked} · locked")));
         assert!(above(theirs, 6000.0).contains(&"sam".to_owned()), "far away only who claimed it");
     }
 }

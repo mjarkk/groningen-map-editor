@@ -40,9 +40,8 @@ use crate::geom::{Caster, Hit};
 use crate::ground;
 use crate::labels;
 use crate::library;
-use crate::limits::SLOTS;
-use crate::merge::Merged;
-use crate::model::{Draft, Material, Object, World, now};
+use crate::limits::LARGEST;
+use crate::model::{Draft, Kind, Material, Object, World, now};
 use crate::overlay;
 use crate::render::{Camera, Mode, Picture, View};
 use crate::online;
@@ -77,8 +76,7 @@ Ground, roads and buildings are large merged pieces. `cut` turns any part into a
 that you can delete, move or replace with a `shape` you script. A model or material that other tiles use as well cannot be changed: make one with \
 another name.
 When the person says \"this\", \"here\" or \"what I'm looking at\", start with `look` and `user: true`: it shows their own view of \
-the map and names what is in it. Then move closer with `from` and `at`; they may look elsewhere in the meantime.
-Never export to check something; everything can be judged here.";
+the map and names what is in it. Then move closer with `from` and `at`; they may look elsewhere in the meantime.";
 
 /// What belongs in the map, for the tool `rules`.
 const RULES: &str = include_str!("../../docs/rules.md");
@@ -102,7 +100,6 @@ struct ChecklistArgs {
 enum ProjectDo {
     Status,
     Save,
-    Merge,
     Build,
     ReadFiles,
     WriteFiles,
@@ -116,22 +113,19 @@ struct ProjectArgs {
     agent: String,
     /// status: how large the map is, who is at work, also of other people, and what is claimed.
     /// save: write what was changed to the disk of this computer. That happens by itself too; `tiles` publishes.
-    /// merge: add everything of the BeamNG level in `level`, as one change that `history` can undo.
     /// build: put the meshes and placements of the build file `file` in the open project, as one change. The same file again takes
     /// the place of the earlier version.
-    /// read_files: write the JSON files that lie loose in the level (signals.json, parking places in city.sites.json, ...) as they are
+    /// read_files: write the JSON files that lie loose in the map (signals.json, parking places in parking.json, ...) as they are
     /// now, saved or not, to the empty folder `path`. Change them there, never in the project folder.
     /// write_files: take the files that were changed in that folder `path`, as one change that `history` can undo. Refused when
-    /// others changed the same file since read_files. What belongs to a build goes with that: `level_files`.
+    /// others changed the same file since read_files. What belongs to a build goes with that: `map_files`.
     /// restart: save and start the installed version of the program in place of this one. Only for the conversation with the
     /// person, who must know about it: agents never do this. The connection is gone for some seconds; then go on as before.
     #[serde(rename = "do")]
     what: ProjectDo,
     /// Folder for read_files and write_files.
     path: Option<PathBuf>,
-    /// Folder of an existing BeamNG level (with info.json), for merge.
-    level: Option<PathBuf>,
-    /// For merge, build and write_files: only count what it would do; nothing changes.
+    /// For build and write_files: only count what it would do; nothing changes.
     #[serde(default)]
     dry_run: bool,
     /// For build: a JSON file in the format of docs/build-file.md of the program.
@@ -147,7 +141,7 @@ struct ProjectArgs {
     #[serde(default)]
     replace: bool,
     /// For build: a folder of read_files with changed files, which come in with the same change.
-    level_files: Option<PathBuf>,
+    map_files: Option<PathBuf>,
     /// For write_files: the reason, shown in the history.
     why: Option<String>,
 }
@@ -156,7 +150,7 @@ struct ProjectArgs {
 #[serde(rename_all = "lowercase")]
 enum LookMode {
     #[default]
-    Game,
+    Full,
     Clay,
     Collision,
 }
@@ -173,9 +167,9 @@ struct Above {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum Show {
-    /// AI roads: blue one-way with arrows, green two-way. And every entry of `parkingSpots` in purple.
+    /// Roads of the traffic network: blue one-way with arrows, green two-way. And every parking place in purple.
     Roads,
-    /// Every SpotLight and PointLight in yellow: a cone in the direction and as wide as it shines, or a globe for what shines all around.
+    /// Every spot_light and point_light in yellow: a cone in the direction and as wide as it shines, or a globe for what shines all around.
     Lights,
     /// Viewpoints of the other agents.
     Agents,
@@ -217,7 +211,7 @@ struct LookArgs {
     /// Pixels; default 960 x 540, beside a photo 800 x 450. That is enough for most things, and larger pictures cost more tokens.
     width: Option<u32>,
     height: Option<u32>,
-    /// game: textures, sun, shadows. clay: one grey, to judge shape. collision: only what a car can hit.
+    /// full: textures, sun, shadows. clay: one grey, to judge shape. collision: only what a car can hit.
     #[serde(default)]
     mode: LookMode,
     #[serde(default)]
@@ -334,7 +328,7 @@ struct FindArgs {
     which: Filter,
     /// How many objects to list; default 40. The total is always given.
     limit: Option<usize>,
-    /// Give all BeamNG fields and road nodes as well.
+    /// Give all fields and road nodes as well.
     #[serde(default)]
     full: bool,
 }
@@ -433,10 +427,10 @@ struct MaterialsArgs {
     why: Option<String>,
     /// Start from a copy of this material.
     like: Option<String>,
-    /// BeamNG fields. Those of the first stage (baseColorFactor, roughnessFactor, baseColorMap, ...) and those of the
-    /// material itself (groundType, doubleSided, ...) are put in the right place.
+    /// Fields to set, e.g. {"color": [0.5, 0.5, 0.5, 1], "roughness": 0.8, "surface": "asphalt", "two_sided": true}; null removes one. A
+    /// wrong one gets the list of those there are.
     definition: Option<Map<String, Value>>,
-    /// PNG on this computer that becomes the colour map. Sides must be powers of two.
+    /// PNG on this computer that becomes the colour map. At most 4096 pixels wide and high.
     picture: Option<PathBuf>,
 }
 
@@ -484,20 +478,6 @@ struct HistoryArgs {
     /// With `since`: write everything to this new .json file, with the cells of 0.5 m where triangles differ as
     /// [west side, south side, lowest z, highest z].
     file: Option<PathBuf>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ExportArgs {
-    /// Your own short name.
-    agent: String,
-    /// Folder of the level. Must be empty or written by an earlier export.
-    folder: PathBuf,
-    /// Name of the level inside BeamNG; default as imported. The folder must end in this name when you install it.
-    level: Option<String>,
-    /// Put every object in the level file, also when the map is too large for the game to load at once: only for a tool
-    /// that works on the level before the game gets it. Such a level does not load in BeamNG.
-    all_at_once: Option<bool>,
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
@@ -574,21 +554,20 @@ fn tools() -> Vec<Tool> {
         tool("rules", "The rules for what belongs in the map and what does not. Read them before your first change.".into(), schema::<RulesArgs>(), true),
         tool("checklist", "Before you publish a tile: a link to the list of common pitfalls, by category, to check your work against.".into(), schema::<ChecklistArgs>(), true),
         tool("tiles", "The tiles of the map: which are claimed and by whom, claim, fetch, publish, release.".into(), schema::<TilesArgs>(), false),
-        tool("project", "This copy of the map: status, save, merge, build, read_files, write_files, restart.".into(), schema::<ProjectArgs>(), false),
+        tool("project", "This copy of the map: status, save, build, read_files, write_files, restart.".into(), schema::<ProjectArgs>(), false),
         tool("labels", "Names of places: search them, or add a complete neighbourhood or larger, never a building or landmark. `find` and `edit` take a `label`, `look` shows one.".into(), schema::<LabelsArgs>(), false),
         tool("feedback", "What people and agents say is wrong or missing at places in the map: search it by tile, area, label, author, text or age; leave, resolve or delete it.".into(), schema::<FeedbackArgs>(), false),
         tool("look", "A picture of the map as it is now, from any place. Costs milliseconds, so look often.".into(), schema::<LookArgs>(), true),
         tool("pick", "What is at a pixel of your last picture, or at a place: object, shape, material, position, slope.".into(), schema::<PickArgs>(), true),
-        tool("find", "List objects by place, shape, class, group, material, agent or change.".into(), schema::<FindArgs>(), true),
-        tool("edit", "Add, copy, set or delete objects, one or thousands at a time, including AI roads and lights.".into(), schema::<EditArgs>(), false),
+        tool("find", "List objects by place, shape, kind, group, material, agent or change.".into(), schema::<FindArgs>(), true),
+        tool("edit", "Add, copy, set or delete objects, one or thousands at a time, including roads of the traffic network and lights.".into(), schema::<EditArgs>(), false),
         tool("shapes", "Search models that can be placed, or read one, including its script.".into(), schema::<ShapesArgs>(), true),
         tool("shape", format!("Make or replace a model with a Lua script, and place it.\n{SCRIPT_HELP}").into(), schema::<ShapeArgs>(), false),
         tool("cut", "Take part of the ground, a road or a building out of the merged pieces, as an object or to delete it.".into(), schema::<CutArgs>(), false),
         tool("materials", "Search materials, or create and change one.".into(), schema::<MaterialsArgs>(), false),
         tool("heights", "Height profile along a line, with the surface material: slopes, steps, kerbs.".into(), schema::<HeightsArgs>(), true),
-        tool("check", "Find mistakes in an area: floating, sunken and double objects, holes, bumps and obstacles in AI lanes, missing materials.".into(), schema::<CheckArgs>(), true),
+        tool("check", "Find mistakes in an area: floating, sunken and double objects, holes, bumps and obstacles in lanes, missing materials.".into(), schema::<CheckArgs>(), true),
         tool("history", "Who changed what, newest first; undo a change.".into(), schema::<HistoryArgs>(), false),
-        tool("export", "Write the BeamNG level. Only when the person asks for a new version; never to check your work.".into(), schema::<ExportArgs>(), false),
     ]
 }
 
@@ -717,27 +696,6 @@ pub fn call(s: &Arc<Session>, name: &str, args: Value) -> Answer {
         "heights" => heights(s, read(args)?),
         "check" => checks(s, read(args)?),
         "history" => history(s, read(args)?),
-        "export" => {
-            let a: ExportArgs = read(args)?;
-            s.touch(&a.agent, "exporting", None, 0);
-            let all_at_once = a.all_at_once.unwrap_or(false);
-            let e = s.export(&a.folder, a.level.as_deref(), all_at_once)?;
-            let mut out = vec![format!(
-                "written {} files, {} unchanged, {} removed, {} models, in {}",
-                e.written,
-                e.unchanged,
-                e.removed,
-                e.shapes,
-                a.folder.display()
-            )];
-            if e.streamed > 0 {
-                out.push(format!(
-                    "the map is too large to load at once: the game loads {} of its objects by distance",
-                    e.streamed
-                ));
-            }
-            text(out.join("\n"))
-        }
         other => bail!("there is no tool {other}"),
     }
 }
@@ -797,6 +755,9 @@ fn describe_tile(place: Place, t: &online::Shown, s: &Session, all: &online::Ove
     }
     if t.touched {
         line += "; changed here, not published";
+    }
+    if let Some(lock) = &t.lock {
+        line += &format!("; LOCKED: it {lock}");
     }
     line
 }
@@ -889,6 +850,7 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         out.extend(shown.map(|(p, t)| describe_tile(*p, t, s, &all)));
         let there = all.tiles.values().filter(|t| t.version > 0).count();
         out.push(format!("{there} tiles have a version, {} of them are here", all.tiles.values().filter(|t| t.here.is_some()).count()));
+        out.extend(all.locks().into_iter().map(|(lock, tiles)| format!("LOCKED: {}; each {lock}", some(tiles.iter().map(Place::to_string), 20))));
         if let Some(area) = &all.area {
             out.push(format!("every tile of the province of Groningen can be claimed; they lie between {}-{} and {}-{}", area.x[0], area.y[0], area.x[1], area.y[1]));
         }
@@ -912,25 +874,13 @@ fn project(s: &Arc<Session>, a: ProjectArgs) -> Answer {
         ProjectDo::Save => {
             s.save()?;
         }
-        ProjectDo::Merge => {
-            let level = a.level.as_ref().context("this needs `level`")?;
-            let done = s.merge(&a.agent, level, a.dry_run)?;
-            let middle = (done.min + done.max) / 2.0;
-            if !a.dry_run {
-                let count = done.objects.values().sum();
-                let folder = level.file_name().unwrap_or_default();
-                let doing = format!("merged {}", folder.to_string_lossy());
-                s.touch(&a.agent, doing, Some(middle), count);
-            }
-            return text(describe_merge(&done));
-        }
         ProjectDo::Build => {
             let file = a.file.as_ref().context("this needs `file`")?;
             let what = BuildFile {
                 file,
                 clear: &a.clear,
                 replace: a.replace,
-                level_files: a.level_files.as_deref(),
+                map_files: a.map_files.as_deref(),
             };
             if let Some(f) = &a.list {
                 new_json(f)?;
@@ -986,13 +936,12 @@ fn project(s: &Arc<Session>, a: ProjectArgs) -> Answer {
         (Some(c), Ok(world)) => {
             let unsaved = s.unsaved(); // before the lock: a second read while a writer waits never returns
             let w = world.read();
-            out.push(format!("open: {} (level {})", c.name, w.level));
+            out.push(format!("open: {}", c.name));
             out.push(format!(
-                "{} objects, {} models, {} materials, {} material slots, change number {}, {}",
+                "{} objects, {} models, {} materials, change number {}, {}",
                 w.objects.len(),
                 w.shapes.len(),
                 w.materials.len(),
-                w.slots(),
                 w.rev,
                 if unsaved {
                     "unsaved changes"
@@ -1006,7 +955,7 @@ fn project(s: &Arc<Session>, a: ProjectArgs) -> Answer {
             }
             let divided = w.open.is_some();
             drop(w);
-            out.push(s.limits()?.describe());
+            out.extend(s.limits()?);
             let tiles = s.online.overview();
             let mine: Vec<Place> = tiles.tiles.iter().filter(|(_, t)| t.open).map(|(p, _)| *p).collect();
             match mine.is_empty() {
@@ -1183,10 +1132,10 @@ fn describe_build(b: &Assembled) -> String {
     if let Some(room) = &b.cleared {
         describe_room(room, b.rev == 0, &mut out);
     }
-    if !b.level_files.is_empty() {
+    if !b.map_files.is_empty() {
         out.push(format!(
-            "files of the level changed: {}",
-            b.level_files.join(", ")
+            "files of the map changed: {}",
+            b.map_files.join(", ")
         ));
     }
     if !b.kept.is_empty() {
@@ -1212,7 +1161,6 @@ fn describe_build(b: &Assembled) -> String {
             .map(|(n, t)| format!("{} {t}", n.rsplit('/').next().unwrap_or(n)));
         out.push(format!("most triangles: {}", some(list, 5)));
     }
-    out.push(slots_line(b.slots));
     out.push(format!(
         "materials: {} new{}; {} in the file are in the project already, whose own are used",
         b.new_materials.len(),
@@ -1230,100 +1178,6 @@ fn describe_build(b: &Assembled) -> String {
         ));
     }
     out.join("\n")
-}
-
-fn describe_merge(m: &Merged) -> String {
-    let counts = |c: &BTreeMap<String, usize>| {
-        let list: Vec<String> = c.iter().map(|(k, n)| format!("{n} {k}")).collect();
-        list.join(", ")
-    };
-    let total: usize = m.objects.values().sum();
-    let mut out = vec![match m.rev {
-        0 => "dry run, nothing was changed. A merge would do this:".to_owned(),
-        rev => format!("change {rev}: merged; `history` with undo {rev} takes all of it back"),
-    }];
-    out.push(format!(
-        "{total} objects ({}) and {} new groups, between ({:.0}, {:.0}) and ({:.0}, {:.0})",
-        counts(&m.objects),
-        m.groups,
-        m.min.x,
-        m.min.y,
-        m.max.x,
-        m.max.y
-    ));
-    for (what, t) in [
-        ("shapes", &m.shapes),
-        ("materials", &m.materials),
-        ("textures", &m.files),
-    ] {
-        out.push(format!("{what}: {} new, {} reused", t.new, t.reused));
-        if !t.renamed.is_empty() {
-            let names = t.renamed.iter().map(|(a, b)| {
-                let b = b.rsplit('/').next().unwrap_or(b);
-                format!("{a} -> {b}")
-            });
-            out.push(format!(
-                "{} {what} have the name of another one in the project, which stays as it is; the level's got a new name: {}",
-                t.renamed.len(),
-                some(names, 12)
-            ));
-        }
-    }
-    out.push(format!(
-        "{} triangles in new models, {} in all placed copies",
-        m.triangles[0], m.triangles[1]
-    ));
-    out.push(slots_line(m.slots));
-    if m.new_ids + m.renamed_objects > 0 {
-        out.push(format!(
-            "{} persistentIds and {} object names were taken and are new",
-            m.new_ids, m.renamed_objects
-        ));
-    }
-    if !m.skipped.is_empty() {
-        out.push(format!(
-            "left out, the project has its own: {}",
-            counts(&m.skipped)
-        ));
-    }
-    if !m.borrowed_shapes.is_empty() {
-        out.push(format!(
-            "{} shapes are not in the level, the project's are used: {}",
-            m.borrowed_shapes.len(),
-            some(m.borrowed_shapes.iter().cloned(), 20)
-        ));
-    }
-    if !m.missing_shapes.is_empty() {
-        out.push(format!(
-            "WARNING: {} shapes exist nowhere, so their objects were left out: {}",
-            m.missing_shapes.len(),
-            some(m.missing_shapes.iter().cloned(), 20)
-        ));
-    }
-    if !m.left_files.is_empty() {
-        out.push(format!(
-            "{} files that no material or object uses were not taken: {}",
-            m.left_files.len(),
-            some(m.left_files.iter().cloned(), 20)
-        ));
-    }
-    out.join("\n")
-}
-
-/// What the number of material slots means for the game.
-fn slots_note(slots: usize) -> String {
-    match slots > SLOTS {
-        true => {
-            format!(
-                " (more than the {SLOTS} the game holds at once: export joins what it can, and the game loads by distance)"
-            )
-        }
-        false => format!(" of {SLOTS}"),
-    }
-}
-
-fn slots_line([before, after]: [usize; 2]) -> String {
-    format!("material slots {before} -> {after}{}", slots_note(after))
 }
 
 /// At most `most` of the names, and how many there are besides.
@@ -1601,7 +1455,7 @@ fn look(s: &Session, a: LookArgs) -> Answer {
         width,
         height,
         mode: match a.mode {
-            LookMode::Game => eyes.map_or(Mode::Game, |e| e.mode),
+            LookMode::Full => eyes.map_or(Mode::Full, |e| e.mode),
             LookMode::Clay => Mode::Clay,
             LookMode::Collision => Mode::Collision,
         },
@@ -1703,7 +1557,7 @@ fn look(s: &Session, a: LookArgs) -> Answer {
     let mut notes = vec![format!("picture {number}, change {}", world.read().rev)];
     if coarser > 0 {
         notes.push(format!(
-            "video memory is short: textures have 1/{} of their size here{}. In the game they are sharp",
+            "video memory is short: textures have 1/{} of their size here{}",
             1 << coarser,
             if simpler { " and models are simpler" } else { "" }
         ));
@@ -1899,7 +1753,7 @@ fn water(w: &World, from: Vec3, dir: Vec3, far: f32) -> Option<(&Arc<Object>, Ve
     let hits = w
         .objects
         .values()
-        .filter(|o| &*o.class == "WaterBlock")
+        .filter(|o| o.kind == Kind::Water)
         .filter_map(|o| {
             let along = (o.position().z - from.z) / dir.z;
             let at = from + dir * along;
@@ -1930,7 +1784,7 @@ fn find(s: &Session, a: FindArgs) -> Answer {
         let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
         found.iter().for_each(|o| {
             *kinds
-                .entry(o.shape.as_deref().unwrap_or(&o.class))
+                .entry(o.shape.as_deref().unwrap_or(o.kind.as_str()))
                 .or_default() += 1
         });
         let mut kinds: Vec<_> = kinds.into_iter().collect();
@@ -2150,7 +2004,7 @@ fn shape(s: &Session, a: ShapeArgs) -> Answer {
             if !is_color(m) || w.materials.contains_key(m) {
                 continue;
             }
-            let (material, picture) = color_material(&w.level, m)?;
+            let (material, picture) = color_material(m)?;
             let file = s
                 .dir()
                 .context("no project is open")?
@@ -2172,10 +2026,10 @@ fn shape(s: &Session, a: ShapeArgs) -> Answer {
             .place
             .iter()
             .map(|p| {
-                let solid = if a.solid.unwrap_or(true) { "Visible Mesh Final" } else { "None" };
+                let collision = if a.solid.unwrap_or(true) { "mesh" } else { "none" };
                 serde_json::from_value(serde_json::json!({
                     "do": "add", "shape": &*name, "pos": p.pos, "yaw": p.yaw, "on_ground": p.on_ground,
-                    "fields": {"collisionType": solid}
+                    "fields": {"collision": collision}
                 }))
             })
             .collect::<Result<_, _>>()?;
@@ -2199,7 +2053,7 @@ fn shape(s: &Session, a: ShapeArgs) -> Answer {
     s.touch(&a.agent, a.why, Some(origin), 1);
     let ids: Vec<String> = added.iter().map(u64::to_string).collect();
     let mut out = vec![format!(
-        "change {rev}: {name}, {:.2} x {:.2} x {:.2} m, {triangles} triangles, {count} material slots, placed {copies} times",
+        "change {rev}: {name}, {:.2} x {:.2} x {:.2} m, {triangles} triangles, {count} materials, placed {copies} times",
         size.x, size.y, size.z
     )];
     if !ids.is_empty() {
@@ -2247,7 +2101,7 @@ fn cut(s: &Session, a: CutArgs) -> Answer {
         let triangles: u64 = done.pieces.iter().map(|p| p.2 as u64).sum();
         out.push(format!(
             "removed {triangles} triangles from {} objects, {} of them are gone completely. Models that are placed more than once, \
-             lights, water and AI roads are not cut: delete those with `edit`, the same polygon and `repeated`",
+             lights, water and roads of the traffic network are not cut: delete those with `edit`, the same polygon and `repeated`",
             done.pieces.len(),
             done.gone
         ));
@@ -2302,12 +2156,12 @@ fn materials(s: &Session, a: MaterialsArgs) -> Answer {
                 .and_then(|b| b.rsplit('/').next())
                 .unwrap_or("no picture");
             out.push(format!(
-                "{} ({file}, colour [{:.2}, {:.2}, {:.2}], ground {})",
+                "{} ({file}, colour [{:.2}, {:.2}, {:.2}], surface {})",
                 m.name,
                 m.color[0],
                 m.color[1],
                 m.color[2],
-                m.ground.as_deref().unwrap_or("-")
+                m.surface.as_deref().unwrap_or("-")
             ));
         }
         if let Some(one) = found.iter().find(|m| m.name.to_lowercase() == search) {
@@ -2358,36 +2212,21 @@ fn new_material(w: &World, dir: &Path, name: &str, a: &MaterialsArgs) -> Result<
         ),
         None => w.materials.get(name),
     };
-    let mut json: Value = match start {
+    let mut fields: Map<String, Value> = match start {
         Some(m) => serde_json::from_str(&m.json)?,
-        None => serde_json::json!({
-            "class": "Material", "version": 1.5, "translucentBlendOp": "None",
-            "Stages": [{"metallicFactor": 0.0, "roughnessFactor": 0.8}, {}, {}, {}]
-        }),
+        None => Map::from_iter([("roughness".to_owned(), json!(0.8))]),
     };
-    json["name"] = name.into();
-    json["mapTo"] = name.into();
     for (k, v) in a.definition.iter().flatten() {
-        let stage = ["Map", "Factor", "Tex", "Scale", "Strength"]
-            .iter()
-            .any(|e| k.ends_with(*e))
-            || ["emissive", "instance"].iter().any(|b| k.starts_with(b));
-        let at = if stage {
-            &mut json["Stages"][0]
-        } else {
-            &mut json
-        };
-        let at = at.as_object_mut().context("this material has no stages")?;
         match v {
-            Value::Null => at.remove(k),
-            v => at.insert(k.clone(), v.clone()),
+            Value::Null => fields.remove(k),
+            v => fields.insert(k.clone(), v.clone()),
         };
     }
     if let Some(p) = &a.picture {
         let (x, y) =
             image::image_dimensions(p).with_context(|| format!("cannot read {}", p.display()))?;
-        if !x.is_power_of_two() || !y.is_power_of_two() || x.min(y) < 16 || x.max(y) > 4096 {
-            bail!("the picture is {x} x {y}; the game needs powers of two from 16 to 4096");
+        if x.max(y) > LARGEST {
+            bail!("the picture is {x} x {y}, and the largest is {LARGEST}: everybody downloads it, and it takes much video memory");
         }
         let clean: String = name
             .chars()
@@ -2398,9 +2237,9 @@ fn new_material(w: &World, dir: &Path, name: &str, a: &MaterialsArgs) -> Result<
         let to = dir.join("level").join(&local);
         std::fs::create_dir_all(to.parent().context("no folder")?)?;
         image::open(p)?.save(&to)?;
-        json["Stages"][0]["baseColorMap"] = format!("/levels/{}/{local}", w.level).into();
+        fields.insert("color_map".into(), local.into());
     }
-    Material::parse(name, &json)
+    Material::parse(name, &fields.into())
 }
 
 fn heights(s: &Session, a: HeightsArgs) -> Answer {
@@ -2554,7 +2393,7 @@ fn differences(world: &RwLock<World>, rev: u64, a: &HistoryArgs) -> Answer {
     }
     for d in list.iter().take(a.limit.unwrap_or(30).min(500)) {
         let kind = format!("{:?}", d.kind).to_lowercase();
-        let what = d.shape.as_ref().unwrap_or(&d.class);
+        let what = d.shape.as_deref().unwrap_or(d.what.as_str());
         lines.push(format!(
             "{} {kind} {what}, {} cells, change {} by {}: {}",
             d.id,

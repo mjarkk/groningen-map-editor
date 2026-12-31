@@ -12,156 +12,70 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use shared::api::{Blob, LARGEST_BLOB, Sha};
 use shared::grid::{Place, Tile};
+use shared::old;
+use shared::tile::{FORMAT, Fields, Item, LABELS, LARGEST_LIST, Manifest, Model, PARKING, Pack, Plans, Stored, is_picture};
 
-use crate::files::{LevelFile, LevelFiles};
-use crate::ground;
-use crate::labels::{self, Label};
-use crate::level::{files_in, relative, stem};
-use crate::model::{Draft, Material, Object, Part, Shape, Vertex, World};
-use crate::parking::{FILE as PARKING, LIST as SPOTS};
+use crate::files::{MapFile, MapFiles, files_in, relative, stem};
+use crate::labels::Label;
+use crate::model::{Draft, Kind, Material, Object, Shape, Vertex, World};
 use crate::store::Scratch;
 
-const FORMAT: &str = "groningen-tile-1";
 /// Unpacked size of a pack, unless one model alone is larger.
 const PACK: usize = 32 << 20;
 const LARGEST_PACK: u64 = 1 << 30;
-const LARGEST_MANIFEST: u64 = 256 << 20;
 const LARGEST_PICTURE: u64 = 128 << 20;
 const LEVEL: i32 = 9;
-/// What a tile may bring along.
-const PICTURES: [&str; 4] = ["dds", "png", "jpg", "jpeg"];
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Manifest {
-    format: String,
-    pub tile: Place,
-    /// For other programs; this one computes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    outline: Option<[[f64; 2]; 4]>,
-    pub packs: BTreeMap<Sha, Pack>,
-    pub objects: Vec<Item>,
-    pub shapes: BTreeMap<Arc<str>, Model>,
-    pub materials: BTreeMap<Arc<str>, Value>,
-    /// Path in the level -> picture.
-    pub files: BTreeMap<String, Stored>,
-    /// Name of a JSON file of the level -> the part of it that lies here.
-    pub loose: BTreeMap<String, Value>,
+/// Bytes of a model when it is unpacked.
+fn raw(m: &Model) -> u64 {
+    u64::from(m.vertices) * size_of::<Vertex>() as u64 + u64::from(m.indices) * 4
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pack {
-    pub size: u64,
-    /// Unpacked.
-    pub raw: u64,
-    /// Other tiles use it too, so it stays as it is when this one uses little of it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Item {
-    pub id: u64,
-    pub class: Arc<str>,
-    pub group: Arc<str>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
-    pub pos: [f64; 3],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rot: Option<[f64; 9]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scale: Option<[f64; 3]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shape: Option<Arc<str>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nodes: Vec<[f64; 4]>,
-    pub fields: Value,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Model {
-    pub blob: Sha,
-    pub at: u64,
-    pub vertices: u32,
-    pub indices: u32,
-    pub parts: Vec<Part>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub collision_node: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billboard: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Stored {
-    pub blob: Sha,
-    pub size: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub zstd: bool,
-}
-
-impl Model {
-    fn raw(&self) -> u64 {
-        u64::from(self.vertices) * size_of::<Vertex>() as u64 + u64::from(self.indices) * 4
+/// Stores the list of a tile. The server makes the same file of the same list, so both pack it alike.
+pub fn store_list(m: &Manifest, blobs: &Blobs) -> Result<Blob> {
+    let text = serde_json::to_vec(m)?;
+    if text.len() as u64 > LARGEST_LIST {
+        bail!(
+            "the list of what is in {} is larger than the {} MB that the server takes: put less in that tile",
+            m.tile,
+            LARGEST_LIST >> 20
+        );
     }
+    blobs.put(&zstd::encode_all(&text[..], LEVEL)?)
 }
 
-impl Manifest {
-    /// All files it needs.
-    pub fn blobs(&self) -> Vec<Blob> {
-        let packs = self.packs.iter().map(|(s, p)| (s, p.size));
-        let files = self.files.values().map(|f| (&f.blob, f.size));
-        let all: BTreeMap<&Sha, u64> = packs.chain(files).collect();
-        let blob = |(s, size): (&Sha, u64)| Blob {
-            sha256: s.clone(),
-            size,
-        };
-        all.into_iter().map(blob).collect()
+/// Adds objects with their models to a tile. The materials of those and their pictures come from another tile, which has them.
+pub fn add(to: &mut Manifest, new: &[(Object, Arc<Shape>)], from: &Manifest, blobs: &Blobs) -> Result<()> {
+    let shapes: Vec<&Arc<Shape>> = new.iter().map(|(_, s)| s).collect();
+    let (packs, models) = pack(&shapes, false, blobs)?;
+    to.packs.extend(packs);
+    to.shapes.extend(shapes.iter().map(|s| s.name.clone()).zip(models));
+    for (o, _) in new {
+        to.objects.push(item(o)?);
     }
+    add_materials(to, shapes.iter().flat_map(|s| s.materials()), from)
+}
 
-    pub fn store(&self, blobs: &Blobs) -> Result<Blob> {
-        blobs.put(&zstd::encode_all(&serde_json::to_vec(self)?[..], LEVEL)?)
-    }
-
-    /// Adds objects with their models. The materials of those and their pictures come from another tile, which has them.
-    pub fn add(&mut self, new: &[(Object, Arc<Shape>)], from: &Self, blobs: &Blobs) -> Result<()> {
-        let shapes: Vec<&Arc<Shape>> = new.iter().map(|(_, s)| s).collect();
-        let (packs, models) = pack(&shapes, false, blobs)?;
-        self.packs.extend(packs);
-        self.shapes.extend(shapes.iter().map(|s| s.name.clone()).zip(models));
-        for (o, _) in new {
-            self.objects.push(item(o)?);
+/// With their pictures.
+pub fn add_materials<'a>(to: &mut Manifest, names: impl Iterator<Item = &'a str>, from: &Manifest) -> Result<()> {
+    for name in names {
+        let (name, material) = from.materials.get_key_value(name).with_context(|| format!("the material {name} is missing"))?;
+        if to.materials.get(name).is_some_and(|m| m != material) {
+            bail!("tile {} has another material with the name {name}", to.tile);
         }
-        self.add_materials(shapes.iter().flat_map(|s| s.materials()), from)
-    }
-
-    /// With their pictures.
-    pub fn add_materials<'a>(&mut self, names: impl Iterator<Item = &'a str>, from: &Self) -> Result<()> {
-        for name in names {
-            let (name, material) = from.materials.get_key_value(name).with_context(|| format!("the material {name} is missing"))?;
-            if self.materials.get(name).is_some_and(|m| m != material) {
-                bail!("tile {} has another material with the name {name}", self.tile);
+        to.materials.insert(name.clone(), material.clone());
+        let named: BTreeSet<&str> = material.values().filter_map(Value::as_str).map(stem).collect();
+        for (path, stored) in from.files.iter().filter(|(path, _)| named.contains(stem(path))) {
+            if to.files.get(path).is_some_and(|f| f != stored) {
+                bail!("tile {} has another picture with the name {path}", to.tile);
             }
-            self.materials.insert(name.clone(), material.clone());
-            let text = material.to_string();
-            for (path, stored) in from.files.iter().filter(|(path, _)| text.contains(stem(path))) {
-                if self.files.get(path).is_some_and(|f| f != stored) {
-                    bail!("tile {} has another picture with the name {path}", self.tile);
-                }
-                self.files.insert(path.clone(), stored.clone());
-            }
+            to.files.insert(path.clone(), stored.clone());
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// Files named after their content, in a folder of this computer.
@@ -325,7 +239,7 @@ fn decode(name: &Arc<str>, m: &Model, pack: &[u8]) -> Result<Shape> {
     let points = m.vertices as usize * size_of::<Vertex>();
     let all = pack
         .get(from..)
-        .and_then(|b| b.get(..m.raw() as usize))
+        .and_then(|b| b.get(..raw(m) as usize))
         .with_context(wrong)?;
     let vertices: Vec<Vertex> =
         bytemuck::cast_vec(from_columns::<6>(&all[..points], m.vertices as usize));
@@ -356,16 +270,7 @@ fn decode(name: &Arc<str>, m: &Model, pack: &[u8]) -> Result<Shape> {
     if !vertices.iter().all(sound) {
         bail!(wrong());
     }
-    let (billboard, script) = (m.billboard.clone(), m.script.clone());
-    Ok(Shape::new(
-        name.clone(),
-        m.parts.clone(),
-        vertices,
-        indices,
-        m.collision_node,
-        billboard,
-        script,
-    ))
+    Ok(Shape::new(name.clone(), m.parts.clone(), vertices, indices, m.script.clone()))
 }
 
 /// Puts models in packs and says where each is.
@@ -399,8 +304,6 @@ fn pack(
             vertices: s.vertices().len() as u32,
             indices: s.indices().len() as u32,
             parts: s.parts.clone(),
-            collision_node: s.collision_node,
-            billboard: s.billboard.clone(),
             script: s.script.clone(),
         });
         let about = Pack {
@@ -441,7 +344,6 @@ impl Known {
     fn find(&self, s: &Shape) -> Option<&Model> {
         let (print, model) = self.models.get(&s.name)?;
         let same = *print == s.hash
-            && model.billboard == s.billboard
             && model.script == s.script
             && model.parts == s.parts;
         same.then_some(model)
@@ -450,15 +352,10 @@ impl Known {
 
 /// The tile of an object that was never given one.
 pub fn place_of(o: &Object) -> Place {
-    o.tile.unwrap_or_else(|| match &*o.class {
-        "TSStatic" | "SpotLight" | "PointLight" | "WaterBlock" => {
-            Place::At(Tile::at([o.pos[0], o.pos[1]]))
-        }
-        "DecalRoad" => {
-            let first = o
-                .nodes
-                .first()
-                .map_or([o.pos[0], o.pos[1]], |n| [n[0], n[1]]);
+    o.tile.unwrap_or_else(|| match o.kind {
+        Kind::Model | Kind::SpotLight | Kind::PointLight | Kind::Water => Place::At(Tile::at([o.pos[0], o.pos[1]])),
+        Kind::Road => {
+            let first = o.nodes.first().map_or([o.pos[0], o.pos[1]], |n| [n[0], n[1]]);
             Place::At(Tile::at(first))
         }
         _ => Place::Base,
@@ -490,7 +387,7 @@ pub fn share(w: &World, blobs: &Blobs) -> Result<Known> {
     })
 }
 
-/// The pictures of a level, by their path without extension.
+/// The pictures of a map, by their path without extension.
 pub struct Pictures {
     level: PathBuf,
     all: BTreeMap<String, Vec<String>>,
@@ -571,13 +468,6 @@ impl Pictures {
     }
 }
 
-/// A path that stays in the level and names a picture.
-fn is_picture(name: &str) -> bool {
-    let plain = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.contains(['\\', ':', '\0']);
-    let end = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    name.split('/').all(plain) && end.is_some_and(|e| PICTURES.contains(&&*e))
-}
-
 fn round(v: f64, per: f64) -> f64 {
     // Without a minus in front of zero.
     (v * per).round() / per + 0.0
@@ -586,7 +476,7 @@ fn round(v: f64, per: f64) -> f64 {
 fn item(o: &Object) -> Result<Item> {
     Ok(Item {
         id: o.id,
-        class: o.class.clone(),
+        kind: o.kind,
         group: o.group.clone(),
         name: o.name.clone(),
         pos: o.pos.map(|v| round(v, 1e4)),
@@ -600,44 +490,37 @@ fn item(o: &Object) -> Result<Item> {
 }
 
 /// The loose files by the tile in which their parts lie. `base` has what lies nowhere.
-fn loose_parts(files: &LevelFiles) -> Result<BTreeMap<Place, BTreeMap<String, Value>>> {
+fn loose_parts(files: &MapFiles) -> Result<BTreeMap<Place, BTreeMap<String, Value>>> {
     let mut parts: BTreeMap<Place, BTreeMap<String, Value>> = BTreeMap::new();
-    let divided = |list: &mut Value, of: &dyn Fn(&Value) -> Option<Place>| {
+    let divided = |list: Value, of: &dyn Fn(&Value) -> Option<Place>| {
         let mut own: BTreeMap<Place, Vec<Value>> = BTreeMap::new();
-        for v in list.as_array_mut().map(std::mem::take).unwrap_or_default() {
-            own.entry(of(&v).unwrap_or(Place::Base)).or_default().push(v);
+        if let Value::Array(all) = list {
+            for v in all {
+                own.entry(of(&v).unwrap_or(Place::Base)).or_default().push(v);
+            }
         }
         own
     };
     for (name, file) in files {
-        let mut all: Value = serde_json::from_slice(&file.bytes()?)
+        let all: Value = serde_json::from_slice(&file.bytes()?)
             .with_context(|| format!("{name} is not JSON"))?;
         let mut put = |place: Place, v: Value| {
             parts.entry(place).or_default().insert(name.to_string(), v);
         };
-        match &**name {
-            labels::FILE => {
-                let middle = |v: &Value| {
-                    let m = serde_json::from_value::<Label>(v.clone()).ok()?.middle();
-                    Some(Place::At(Tile::at([m.x.into(), m.y.into()])))
-                };
-                for (place, own) in divided(&mut all, &middle) {
-                    put(place, own.into());
-                }
-            }
-            PARKING if all[SPOTS].is_array() => {
-                let at = |v: &Value| {
-                    let at = [v["pos"][0].as_f64()?, v["pos"][1].as_f64()?];
-                    Some(Place::At(Tile::at(at)))
-                };
-                let mut own = divided(&mut all[SPOTS], &at);
-                all[SPOTS] = own.remove(&Place::Base).unwrap_or_default().into();
+        let at: &dyn Fn(&Value) -> Option<Place> = match &**name {
+            LABELS => &|v| {
+                let m = serde_json::from_value::<Label>(v.clone()).ok()?.middle();
+                Some(Place::At(Tile::at([m.x.into(), m.y.into()])))
+            },
+            PARKING => &|v| Some(Place::At(Tile::at([v["pos"][0].as_f64()?, v["pos"][1].as_f64()?]))),
+            _ => {
                 put(Place::Base, all);
-                for (place, own) in own {
-                    put(place, json!({SPOTS: own}));
-                }
+                continue;
             }
-            _ => put(Place::Base, all),
+        };
+        match all.is_array() {
+            true => divided(all, at).into_iter().for_each(|(place, own)| put(place, own.into())),
+            false => put(Place::Base, all),
         }
     }
     Ok(parts)
@@ -646,14 +529,14 @@ fn loose_parts(files: &LevelFiles) -> Result<BTreeMap<Place, BTreeMap<String, Va
 /// The tiles in which a loose file is no longer the same.
 pub fn places_changed(
     name: &Arc<str>,
-    before: Option<&Arc<LevelFile>>,
-    after: Option<&LevelFile>,
+    before: Option<&Arc<MapFile>>,
+    after: Option<&MapFile>,
 ) -> Result<BTreeSet<Place>> {
-    let parts = |f: Option<Arc<LevelFile>>| -> Result<BTreeMap<Place, Value>> {
+    let parts = |f: Option<Arc<MapFile>>| -> Result<BTreeMap<Place, Value>> {
         let Some(f) = f else {
             return Ok(BTreeMap::new());
         };
-        let parts = loose_parts(&LevelFiles::from([(name.clone(), f)]))?;
+        let parts = loose_parts(&MapFiles::from([(name.clone(), f)]))?;
         let only = |(place, files): (Place, BTreeMap<String, Value>)| Some((place, files.into_values().next()?));
         Ok(parts.into_iter().filter_map(only).collect())
     };
@@ -697,7 +580,7 @@ pub fn write(
     let find = |s: &Shape| before.iter().find_map(|k| Some((*k, k.find(s)?)));
     let mut used: HashMap<&Sha, u64> = HashMap::new();
     for (_, m) in shapes.iter().filter_map(|s| find(s)) {
-        *used.entry(&m.blob).or_default() += m.raw();
+        *used.entry(&m.blob).or_default() += raw(m);
     }
     let worn = |k: &Known, m: &Model| {
         k.packs
@@ -731,14 +614,14 @@ pub fn write(
     let materials: BTreeMap<&Arc<str>, &Arc<Material>> = materials.collect();
     let texts = materials.values().map(|m| m.json.as_str());
     let texts = texts.chain(objects.iter().map(|o| o.extra.as_str()));
-    let stems: BTreeSet<&str> = texts.flat_map(|t| files_in(w, t)).collect();
+    let stems: BTreeSet<&str> = texts.flat_map(|t| files_in(t)).collect();
     let mut files: Vec<&String> = stems
         .iter()
         .filter_map(|s| pictures.all.get(*s))
         .flatten()
         .collect();
     if place == Place::Base {
-        // The picture of the level itself and the like.
+        // The picture of the map itself and the like.
         files.extend(
             pictures
                 .all
@@ -768,127 +651,28 @@ pub fn write(
             .collect::<Result<_>>()?,
         files: files.collect::<Result<_>>()?,
         loose: loose_parts(&w.files)?.remove(&place).unwrap_or_default(),
+        plans: w.plans.get(&place).cloned().unwrap_or_default(),
     };
-    Ok((manifest.store(blobs)?, manifest))
+    Ok((store_list(&manifest, blobs)?, manifest))
 }
 
-/// What a tile may hold. BeamNG runs what some other objects carry: it pastes the `luaFunction` of a BeamNGTrigger into Lua, for one.
-const CLASSES: [&str; 9] = [
-    "TSStatic",
-    "DecalRoad",
-    "River",
-    "MeshRoad",
-    "WaterBlock",
-    "WaterPlane",
-    "SpotLight",
-    "PointLight",
-    "SpawnSphere",
-];
-/// Parts of the names of fields that hold code, or say what is spawned or read.
-const NOT_FIELDS: [&str; 7] = ["script", "command", "function", "lua", "class", "spawn", "file"];
-const LARGEST_FIELDS: usize = 16 << 10;
-
-fn no_code(key: &str, words: &[&str]) -> Result<()> {
-    // The game does not mind the case of a field name.
-    let low = key.to_ascii_lowercase();
-    if words.iter().any(|w| low.contains(w)) {
-        bail!("the field {key} cannot be used: BeamNG may run it, or read a file by it");
-    }
-    Ok(())
-}
-
-/// Tiles go to everybody, and later into the game. So nothing in them may be more than a thing to look at or drive on. `base` holds the
-/// sky and the settings of the level, which admins make.
-pub fn harmless(place: Place, class: &str, name: &str, fields: &Map<String, Value>) -> Result<()> {
-    let words = match place {
-        Place::Base => &NOT_FIELDS[..4],
-        Place::At(_) => &NOT_FIELDS[..],
-    };
-    if place != Place::Base && !CLASSES.contains(&class) {
-        bail!("a tile holds no {class}; only {}", CLASSES.join(", "));
-    }
-    let plain = |c: char| c.is_alphanumeric() || " _-.".contains(c);
-    if !name.chars().all(plain) {
-        bail!("a name holds letters, digits, spaces, `_`, `-` and `.`");
-    }
-    fields.keys().try_for_each(|k| no_code(k, words))
-}
-
-/// The same for a material: BeamNG makes an object of the `class` it names.
-pub fn harmless_material(name: &str, material: &Value) -> Result<()> {
-    let fields = material.as_object().with_context(|| format!("the material {name} is no object"))?;
-    if fields.get("class").is_some_and(|c| c != "Material") {
-        bail!("the material {name} is not of the class Material");
-    }
-    fields.keys().try_for_each(|k| no_code(k, &NOT_FIELDS[..4])).with_context(|| format!("material {name}"))
-}
-
-/// Reads and checks a manifest. `place` is the tile it was given out as.
+/// Reads and checks a list. `place` is the tile it was given out as. One in the format of before is translated: until the server has
+/// converted that tile people can only look at it.
 pub fn read(blobs: &Blobs, sha: &Sha, place: Place) -> Result<Manifest> {
-    let bytes = blobs.unpacked(sha, LARGEST_MANIFEST)?;
-    let m: Manifest = serde_json::from_slice(&bytes)
-        .with_context(|| format!("the list of tile {place} cannot be read"))?;
-    if m.format != FORMAT {
-        bail!(
-            "tile {place} has the format {:?}; a newer version of this program may read it",
-            m.format
-        );
-    }
-    if m.tile != place {
-        bail!("the list of tile {place} is that of {}", m.tile);
-    }
-    if let Some(f) = m.files.keys().find(|f| !is_picture(f)) {
-        bail!("tile {place} has a file {f:?}, which is not a picture of the level");
-    }
-    for (name, model) in &m.shapes {
-        if name.starts_with(ground::FOLDER) {
-            bail!("tile {place} has the model {name}, but automatic ground belongs to no tile");
-        }
-        if !m.packs.contains_key(&model.blob) {
-            bail!("the model {name} of tile {place} is in no pack");
-        }
-    }
-    let sound = |o: &Item| {
-        let numbers = o
-            .pos
-            .iter()
-            .chain(o.rot.iter().flatten())
-            .chain(o.scale.iter().flatten());
-        numbers
-            .chain(o.nodes.iter().flatten())
-            .all(|n| n.is_finite() && n.abs() < 1e7)
-            && o.fields.is_object()
+    let bytes = blobs.unpacked(sha, LARGEST_LIST)?;
+    let m = match shared::tile::format_of(&bytes).as_deref() {
+        Some(old::FORMAT) => old::tile(&bytes, place).map(|(m, _)| m),
+        _ => Manifest::read(&bytes, place),
     };
-    if let Some(o) = m.objects.iter().find(|o| !sound(o)) {
-        bail!(
-            "object {} of tile {place} has impossible numbers or fields",
-            o.id
-        );
-    }
-    if let Some(name) = m
-        .objects
-        .iter()
-        .filter_map(|o| o.shape.as_ref())
-        .find(|s| !m.shapes.contains_key(*s))
-    {
-        bail!("tile {place} uses the model {name} but does not have it");
-    }
-    for o in &m.objects {
-        let fields = o.fields.as_object().context("no fields")?;
-        harmless(place, &o.class, &o.name, fields)
-            .and_then(|()| match o.fields.to_string().len() > LARGEST_FIELDS {
-                true => Err(anyhow!("it has more than {} KB of fields", LARGEST_FIELDS >> 10)),
-                false => Ok(()),
-            })
-            .with_context(|| format!("object {} of tile {place}", o.id))?;
-    }
-    for (name, material) in &m.materials {
-        harmless_material(name, material).with_context(|| format!("tile {place}"))?;
-    }
-    if let Some(name) = m.loose.keys().find(|n| !crate::files::loose(n)) {
-        bail!("tile {place} has a file {name:?}, which does not belong in a level");
-    }
-    Ok(m)
+    m.map_err(|e| anyhow!("tile {place}: {e}"))
+}
+
+/// The formats of plans that this program can read, and so keep up with the models that were made from them.
+const PLANS: [&str; 0] = [];
+
+/// The format of a plan with which this program cannot work.
+pub fn unknown_plan(plans: &Plans) -> Option<&str> {
+    plans.values().map(|p| &*p.format).find(|f| !PLANS.contains(f))
 }
 
 /// Tiles on their way into the map.
@@ -948,9 +732,9 @@ impl Loading {
         Ok(Self { parts, models })
     }
 
-    /// Writes the pictures of the tiles into the level. One that is there with other content gets the name of the tile added,
+    /// Writes the pictures of the tiles into the folder `level`. One that is there with other content gets the name of the tile added,
     /// also in the materials.
-    pub fn pictures(&mut self, level: &Path, level_name: &str, blobs: &Blobs) -> Result<usize> {
+    pub fn pictures(&mut self, level: &Path, blobs: &Blobs) -> Result<usize> {
         let mut new = 0;
         for m in &mut self.parts {
             let place = m.tile;
@@ -980,7 +764,7 @@ impl Loading {
             let done: Vec<(String, String)> = done.into_iter().flatten().collect();
             new += done.len();
             for (from, to) in done.iter().filter(|(a, b)| a != b) {
-                rename_picture(m, level_name, from, to)?;
+                rename_picture(m, from, to);
             }
         }
         Ok(new)
@@ -992,7 +776,7 @@ impl Loading {
         let coming: BTreeSet<Place> = self.parts.iter().map(|p| p.tile).collect();
         let stays = |o: &Object| !coming.contains(&place_of(o));
         let mut shapes: HashMap<Arc<str>, u64> = HashMap::new();
-        let mut materials: HashMap<Arc<str>, Value> = HashMap::new();
+        let mut materials: HashMap<Arc<str>, Fields> = HashMap::new();
         let mut leaving: HashSet<Arc<str>> = HashSet::new();
         for o in w.objects.values() {
             let Some(s) = w.shape_of(o) else { continue };
@@ -1044,10 +828,10 @@ impl Loading {
                     Some(_) => {
                         let new: Arc<str> = format!("{name}@{place}").into();
                         other.insert(name.to_string(), new.to_string());
-                        (new.clone(), named(v, name, &new))
+                        (new, v.clone())
                     }
                 };
-                let new = Material::parse(&name, &v)?;
+                let new = Material::parse(&name, &v.clone().into())?;
                 if w.materials.get(&name).is_none_or(|m| **m != new) {
                     draft.materials.push((name.clone(), Some(new)));
                 }
@@ -1087,7 +871,7 @@ impl Loading {
                 let shape = i.shape.as_ref().map(|s| called.get(s).unwrap_or(s).clone());
                 let new = Object {
                     id,
-                    class: i.class.clone(),
+                    kind: i.kind,
                     group: i.group.clone(),
                     name: i.name.clone(),
                     pos: i.pos,
@@ -1125,12 +909,18 @@ impl Loading {
         Ok((draft, knowns))
     }
 
+    /// Of the tiles that have some.
+    pub fn plans(&self) -> BTreeMap<Place, Plans> {
+        let some = self.parts.iter().filter(|m| !m.plans.is_empty());
+        some.map(|m| (m.tile, m.plans.clone())).collect()
+    }
+
     /// The loose files with the parts of these tiles in place of what was there of them.
     fn loose(
         &self,
         w: &World,
         coming: &BTreeSet<Place>,
-    ) -> Result<Vec<(Arc<str>, Option<LevelFile>)>> {
+    ) -> Result<Vec<(Arc<str>, Option<MapFile>)>> {
         let mut parts = loose_parts(&w.files)?;
         parts.retain(|p, _| !coming.contains(p));
         parts.extend(self.parts.iter().map(|m| (m.tile, m.loose.clone())));
@@ -1146,19 +936,13 @@ impl Loading {
                             all.extend(more);
                         }
                     }
-                    Some(all) => {
-                        if let (Some(all), Some(more)) =
-                            (all[SPOTS].as_array_mut(), v[SPOTS].as_array())
-                        {
-                            all.extend(more.iter().cloned());
-                        }
-                    }
+                    Some(_) => {}
                 }
             }
         }
         let mut changes = vec![];
         for (name, v) in whole {
-            let new = LevelFile::new(&serde_json::to_vec_pretty(&v)?);
+            let new = MapFile::new(&serde_json::to_vec_pretty(&v)?);
             let there = w.files.get(&*name).map(|f| f.bytes()).transpose()?;
             let there = there.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
             if there.as_ref() != Some(&v) {
@@ -1172,8 +956,8 @@ impl Loading {
 /// All that makes a model what it is, but for its name.
 fn look(s: &Shape) -> u64 {
     let mut all = crate::model::Fnv(s.hash);
-    for text in [&s.billboard, &s.script].into_iter().flatten() {
-        all.write(text.as_bytes());
+    if let Some(script) = &s.script {
+        all.write(script.as_bytes());
     }
     all.0
 }
@@ -1184,41 +968,15 @@ fn beside(name: &str, place: Place) -> String {
     format!("{stem}@{place}{}", &name[stem.len()..])
 }
 
-/// A definition of a material under another name.
-fn named(v: &Value, old: &str, new: &str) -> Value {
-    let mut v = v.clone();
-    for key in ["name", "mapTo", "internalName"] {
-        if v.get(key).and_then(Value::as_str) == Some(old) {
-            v[key] = new.into();
-        }
-    }
-    v
-}
-
-fn rename_picture(m: &mut Manifest, level: &str, from: &str, to: &str) -> Result<()> {
+fn rename_picture(m: &mut Manifest, from: &str, to: &str) {
     let (old, new) = (stem(from), stem(to));
-    fn walk(v: &mut Value, change: &impl Fn(&str) -> Option<String>) {
-        match v {
-            Value::String(s) => {
-                if let Some(new) = change(s) {
-                    *s = new;
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(|v| walk(v, change)),
-            Value::Object(o) => o.values_mut().for_each(|v| walk(v, change)),
-            _ => {}
+    for v in m.materials.values_mut().flat_map(|m| m.values_mut()) {
+        if let Value::String(s) = v
+            && stem(s) == old
+        {
+            *s = format!("{new}{}", &s[old.len()..]);
         }
     }
-    let change = |s: &str| {
-        let whole = format!("/levels/{level}/{old}");
-        let here = stem(s) == whole || stem(s) == old || stem(s) == &whole[1..];
-        here.then(|| s.replace(old, new))
-    };
-    m.materials.values_mut().for_each(|v| walk(v, &change));
-    m.objects
-        .iter_mut()
-        .for_each(|o| walk(&mut o.fields, &change));
-    Ok(())
 }
 
 /// What [`store`] did.
@@ -1242,6 +1000,9 @@ pub fn store(
     say("storing the models that several tiles share".into());
     let shared = share(w, &blobs)?;
     let (mut tiles, mut all, mut sizes) = (BTreeMap::new(), BTreeMap::new(), vec![]);
+    if let Some(plan) = w.plans.values().flat_map(|p| p.values()).find(|p| !blobs.path(&p.blob).exists()) {
+        bail!("the file {} of a plan is not in {}", plan.blob, folder.display());
+    }
     for place in places(w)? {
         let (blob, manifest) = write(w, place, &pictures, &[&shared], &blobs)?;
         let own = manifest.blobs();
@@ -1272,7 +1033,7 @@ pub fn store(
 }
 
 /// Puts all tiles of a folder of [`store`] in a new map, with their pictures in `level`.
-pub fn open_all(folder: &Path, level_name: &str, dir: &Path) -> Result<World> {
+pub fn open_all(folder: &Path, dir: &Path) -> Result<World> {
     let blobs = Blobs::at(folder.join("blobs"));
     let tiles: BTreeMap<Place, Blob> =
         serde_json::from_slice(&fs::read(folder.join("tiles.json"))?)?;
@@ -1281,13 +1042,11 @@ pub fn open_all(folder: &Path, level_name: &str, dir: &Path) -> Result<World> {
         .map(|(p, b)| read(&blobs, &b.sha256, *p))
         .collect::<Result<_>>()?;
     let mut loading = Loading::new(parts, dir, &blobs)?;
-    loading.pictures(&dir.join("level"), level_name, &blobs)?;
-    let mut w = World {
-        level: level_name.into(),
-        ..Default::default()
-    };
+    loading.pictures(&dir.join("level"), &blobs)?;
+    let mut w = World::default();
     let (draft, _) = loading.draft(&w)?;
     w.commit("server", "", draft);
+    w.plans = loading.plans();
     w.next_id = w.objects.keys().last().copied().unwrap_or(0);
     w.history.clear();
     Ok(w)
@@ -1296,8 +1055,9 @@ pub fn open_all(folder: &Path, level_name: &str, dir: &Path) -> Result<World> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::pack_normal;
+    use crate::model::{Part, pack_normal};
     use glam::Vec3;
+    use serde_json::json;
 
     const A: Place = Place::At(Tile { x: 16984, y: 10641 });
     const B: Place = Place::At(Tile { x: 16985, y: 10641 });
@@ -1362,8 +1122,6 @@ mod tests {
             vec![part],
             vertices.collect(),
             (0..n).collect(),
-            false,
-            None,
             None,
         )
     }
@@ -1371,7 +1129,7 @@ mod tests {
     fn object(shape: &str, x: f64, place: Place) -> Object {
         Object {
             id: 0,
-            class: "TSStatic".into(),
+            kind: Kind::Model,
             group: "g".into(),
             name: "".into(),
             pos: [x, 1.0, 2.0],
@@ -1379,7 +1137,7 @@ mod tests {
             scale: None,
             shape: Some(shape.into()),
             nodes: vec![],
-            extra: r#"{"collisionType":"None"}"#.into(),
+            extra: r#"{"collision":"none"}"#.into(),
             tile: Some(place),
             rev: 0,
             by: "".into(),
@@ -1389,7 +1147,7 @@ mod tests {
     }
 
     fn material(name: &str, colour: &str) -> (Arc<str>, Option<Material>) {
-        let v = json!({"name": name, "mapTo": name, "Stages": [{"baseColorMap": format!("/levels/l/art/{colour}.png")}]});
+        let v = json!({"color_map": format!("art/{colour}.png")});
         (name.into(), Some(Material::parse(name, &v).unwrap()))
     }
 
@@ -1401,10 +1159,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
+        let mut w = World::default();
         let list = [
             object("tree.dae", 1.0, A),
             object("tree.dae", 500.0, B),
@@ -1429,16 +1184,15 @@ mod tests {
             {"name": "Here", "spot": {"at": [1.0, 1.0, 0.0], "radius": 5.0}},
             {"name": "There", "spot": {"at": [500.0, 1.0, 0.0], "radius": 5.0}}
         ]);
-        let spots =
-            json!({"name": "s", SPOTS: [{"pos": [1.0, 1.0, 0.0]}, {"pos": [500.0, 1.0, 0.0]}]});
+        let spots = json!([{"pos": [1.0, 1.0, 0.0]}, {"pos": [500.0, 1.0, 0.0]}]);
         for (name, v) in [
             ("labels.json", labels),
             (PARKING, spots),
-            ("info.json", json!({"title": "x"})),
+            ("about.json", json!({"title": "x"})),
         ] {
             draft
                 .files
-                .push((name.into(), Some(LevelFile::new(v.to_string().as_bytes()))));
+                .push((name.into(), Some(MapFile::new(v.to_string().as_bytes()))));
         }
         w.commit("a", "start", draft);
         w
@@ -1451,7 +1205,7 @@ mod tests {
             .collect();
         let mut loading = Loading::new(parts, &folder.0, blobs).unwrap();
         loading
-            .pictures(&folder.0.join("level"), "l", blobs)
+            .pictures(&folder.0.join("level"), blobs)
             .unwrap();
         let (draft, knowns) = loading.draft(w).unwrap();
         w.next_id = w
@@ -1507,10 +1261,7 @@ mod tests {
             tiles.iter().map(|t| t.0).collect::<Vec<_>>(),
             [Place::Base, A, B]
         );
-        let mut new = World {
-            level: "l".into(),
-            ..Default::default()
-        };
+        let mut new = World::default();
         load(&mut new, &to, &tiles, &from.blobs());
         assert_eq!(bare(&new), bare(&w));
         assert_eq!(new.materials, w.materials);
@@ -1536,7 +1287,7 @@ mod tests {
         let (from, to) = (Folder::new("light-from"), Folder::new("light-to"));
         let mut w = world(&from);
         let light = Object {
-            class: lights::SPOT.into(),
+            kind: Kind::SpotLight,
             shape: None,
             rot: Some(lights::aimed([0.3, 0.0, -1.0]).unwrap()),
             extra: lights::LAMP.into(),
@@ -1547,7 +1298,7 @@ mod tests {
         w.commit("a", "", Draft { objects: vec![(id, Some(light))], ..Default::default() });
         let tiles = store_all(&w, &from);
         let lights_in = |place: Place| {
-            let mut new = World { level: "l".into(), ..Default::default() };
+            let mut new = World::default();
             let one: Vec<_> = tiles.iter().filter(|t| t.0 == place).cloned().collect();
             load(&mut new, &to, &one, &from.blobs());
             new.objects.values().filter_map(|o| lights::of(o)).collect::<Vec<_>>()
@@ -1564,13 +1315,10 @@ mod tests {
         let (from, to) = (Folder::new("project-from"), Folder::new("project-to"));
         let w = world(&from);
         let tiles = store_all(&w, &from);
-        let mut new = World {
-            level: "l".into(),
-            ..Default::default()
-        };
+        let mut new = World::default();
         load(&mut new, &to, &tiles, &from.blobs());
         let pack = PackWriter::create(&to.0).unwrap();
-        Project::create(&to.0, "l", "l", pack, &new).unwrap();
+        Project::create(&to.0, "l", pack, &new).unwrap();
         let (_, again) = Project::open(&to.0).unwrap();
         assert!(!w.files.is_empty());
         assert_eq!(bare(&again), bare(&w));
@@ -1663,7 +1411,7 @@ mod tests {
         let bench = &w.shapes["bench.dae"];
         assert_eq!(bench.materials(), ["brick@16985-10641"]);
         let m = &w.materials["brick@16985-10641"];
-        assert_eq!(m.base.as_deref(), Some("/levels/l/art/red@16985-10641.png"));
+        assert_eq!(m.base.as_deref(), Some("art/red@16985-10641.png"));
         assert_eq!(
             fs::read(f.0.join("level/art/red@16985-10641.dds")).unwrap(),
             b"other"
@@ -1721,5 +1469,31 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_tile_of_before_is_read_and_checked_as_strictly() {
+        let f = Folder::new("old");
+        let (w, blobs) = (world(&f), f.blobs());
+        let (_, good) = write(&w, A, &f.pictures(), &[], &blobs).unwrap();
+        let old: serde_json::Value = serde_json::from_slice(&zstd::decode_all(&crate::before::tests::old_list(&good)[..]).unwrap()).unwrap();
+        let try_it = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut list = old.clone();
+            change(&mut list);
+            let sha = blobs.put(&zstd::encode_all(list.to_string().as_bytes(), 1).unwrap()).unwrap().sha256;
+            read(&blobs, &sha, A)
+        };
+        assert_eq!(serde_json::to_value(try_it(&|_| ()).unwrap()).unwrap(), serde_json::to_value(&good).unwrap());
+        let field = |key: &str, value: serde_json::Value| try_it(&|l| l["objects"][0]["fields"][key] = value.clone());
+        for key in ["scriptOnLoad", "command", "luaFile", "spawnClass"] {
+            assert!(field(key, "os.exit()".into()).is_err(), "{key}");
+        }
+        for class in ["TSForestItem", "SimObject", "LuaObject", "model"] {
+            assert!(try_it(&|l| l["objects"][0]["class"] = class.into()).is_err(), "{class}");
+        }
+        assert!(try_it(&|l| l["objects"][0]["kind"] = "model".into()).is_err(), "no field of the other format");
+        assert!(try_it(&|l| l["plans"] = json!({})).is_err());
+        assert!(try_it(&|l| l["tile"] = B.to_string().into()).is_err());
+        assert!(try_it(&|l| l["format"] = "groningen-tile-3".into()).is_err());
     }
 }

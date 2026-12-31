@@ -9,11 +9,12 @@ use std::sync::Arc;
 use glam::{DAffine3, DVec2, DVec3, Vec3};
 use parking_lot::RwLock;
 use shared::grid::{Place, Tile};
+use shared::tile::AUTOMATIC as FOLDER;
 
 use crate::build::Mesh;
 use crate::claims::SERVER;
 use crate::divide::settle;
-use crate::model::{Draft, Object, Shape, Vertex, World, pack_normal};
+use crate::model::{Draft, Kind, Object, Shape, Vertex, World, pack_normal};
 use crate::tile::place_of;
 
 /// So many tiles around one that was made, also slantwise.
@@ -24,11 +25,9 @@ pub const HEIGHT: f64 = 0.97;
 const PICTURE: f64 = 3.5;
 /// Squares along a side.
 const SQUARES: usize = 4;
-/// Models in it are automatic ground, and nothing else is.
-pub const FOLDER: &str = "art/automatic_ground/";
 /// This field of a group in `base` names the material. Without it there is no automatic ground.
-pub(crate) const FIELD: &str = "automaticGround";
-const FIELDS: &str = r#"{"collisionType":"Visible Mesh Final","decalType":"Visible Mesh Final","useInstanceRenderData":true}"#;
+pub(crate) const FIELD: &str = "automatic_ground";
+const FIELDS: &str = r#"{"collision":"mesh"}"#;
 
 pub fn is_automatic(o: &Object) -> bool {
     o.shape.as_ref().is_some_and(|s| s.starts_with(FOLDER))
@@ -36,10 +35,18 @@ pub fn is_automatic(o: &Object) -> bool {
 
 /// The group and the material of the ground, when `base` has them.
 fn kind(w: &World) -> Option<(Arc<str>, String)> {
-    let mut groups = w.objects.values().filter(|o| &*o.class == "SimGroup" && place_of(o) == Place::Base);
+    let mut groups = w.objects.values().filter(|o| o.kind == Kind::Group && place_of(o) == Place::Base);
     let (group, material) = groups.find_map(|o| Some((o, o.field(FIELD)?.as_str()?.to_owned())))?;
     let known = w.materials.contains_key(&*material);
-    known.then(|| (format!("{}/{}", group.group, group.name).into(), material))
+    known.then(|| (below(&group.group, &group.name).into(), material))
+}
+
+/// The group with this name in another one.
+pub fn below(above: &str, name: &str) -> String {
+    match above {
+        "" => name.to_owned(),
+        _ => format!("{above}/{name}"),
+    }
 }
 
 fn around(made: &BTreeSet<Tile>) -> BTreeSet<Tile> {
@@ -68,7 +75,7 @@ fn model(tile: Tile, material: &str) -> Shape {
     mesh.triangles.insert((2, material.to_owned()), (0..SQUARES * SQUARES).flat_map(square).collect());
     // On the grid on which the pieces lie that were cut on the borders.
     settle(&mut mesh, &DAffine3::from_translation(origin), origin);
-    mesh.into_shape(format!("{FOLDER}{tile}.dae").into(), None, None)
+    mesh.into_shape(format!("{FOLDER}{tile}.dae").into(), None)
 }
 
 /// Lays and takes away automatic ground, until it lies in all tiles around those that were made in which nothing is. `made` are the tiles
@@ -112,7 +119,7 @@ pub fn lay(world: &RwLock<World>, made: &BTreeSet<Tile>, here: &BTreeSet<Place>)
         let shape = model(tile, material);
         let o = Object {
             id: 0,
-            class: "TSStatic".into(),
+            kind: Kind::Model,
             group: group.clone(),
             name: String::new(),
             pos: tile.origin(),
@@ -149,8 +156,8 @@ mod tests {
         let mut w = World { open: Some(BTreeSet::new()), ..Default::default() };
         let group = Object {
             id: 0,
-            class: "SimGroup".into(),
-            group: "main/MissionGroup".into(),
+            kind: Kind::Group,
+            group: "".into(),
             name: "outer".into(),
             pos: [0.0; 3],
             rot: None,
@@ -224,7 +231,7 @@ mod tests {
         let w = world();
         let (made, here) = (BTreeSet::from([A]), BTreeSet::from([Place::At(A)]));
         lay(&w, &made, &here);
-        let group = w.read().objects.values().find(|o| &*o.class == "SimGroup").unwrap().clone();
+        let group = w.read().objects.values().find(|o| o.kind == Kind::Group).unwrap().clone();
         let with = |fields: serde_json::Value| Draft {
             objects: vec![(group.id, Some(Object { extra: fields.to_string(), ..(*group).clone() }))],
             materials: vec![("sand".into(), Some(Material::parse("sand", &json!({})).unwrap()))],

@@ -27,6 +27,28 @@ shows a line that names it. The key of R2 is only tried when it is used: publish
 
 Make a backup before an update: a newer server may change the database, and an older one then refuses it.
 
+## An update with a new format of the tiles
+
+The server then converts all tiles by itself, see "Conversion" in [server.md](server.md). Until a tile is done nobody can work on it, so look first whether all of them can be done. In
+this order:
+
+1. In `server/`, get the new code and build it, while the old server goes on: `git pull --ff-only && docker compose build`.
+2. `docker compose run --rm server check`. It reads all current tiles and changes nothing. It ends with an error when one of them cannot be converted, and says which and why:
+   repair those with the old editor first.
+3. Make a backup, see below.
+4. Publish the release of the editor that knows the new format. Editors update themselves; with the old server it only lets people look.
+5. `./server/update.sh`. The conversion starts by itself; the log and the page say how far it is. For 113 tiles it took ten seconds with the files in a folder; with a
+   bucket every tile is a download and an upload more.
+
+Editors of before stop working at step 5, with a message to update. They lose nothing: what was not published goes on in the new one, and the claims stay. Between step 4 and 5 nobody
+with the new editor can publish, so do not leave long between them.
+
+To go back: stop the server, put the backup of step 3 in its place, and start the old one. All files of before are still in the bucket.
+
+The new editor converts the map on the computer of each person when it first opens it, and an old editor cannot open that. So it first keeps the map as it was, with what was not
+published, in `map/before-<number>` of the data folder. To go back there: close the editor, take the `.json` files out of `map/level`, copy all that is in `before-<number>` over
+`map`, and start the old editor. What was done after the conversion is then gone. Who does not want to go back may delete the folder; the program never does.
+
 After a change in `.env` alone, `docker compose up -d` in `server/` is enough.
 
 ## The address

@@ -1,9 +1,9 @@
 //! A project is a folder: `project.json` (settings), `state.bin` (objects, materials, history), `meshes-*.pack`
 //! (geometry, laid out as the graphics card wants it, so opening is only a memory map) and `level/` (textures and
-//! other files that go into the BeamNG level unchanged; the JSON files directly in it have a history, see `files`).
+//! the like; the JSON files directly in it have a history, see `files`).
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -17,15 +17,19 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
 use shared::grid::Place;
+use shared::old::Left;
+use shared::tile::Plans;
 
-use crate::files::{self, LevelFile, LevelFiles};
+use crate::before;
+use crate::files::{self, MapFile, MapFiles};
 use crate::model::{
     Change, Draft, Geometry, Material, Object, PackPos, Part, Shape, UNDO_GB, Vertex, World, now,
 };
 
-const FORMAT: u32 = 2;
-/// Of Agentic BeamNG Maps: objects did not know their tile.
-const BEFORE_TILES: u32 = 1;
+const FORMAT: u32 = 3;
+/// Start of `state.bin` when it is unpacked. That file is written before `project.json`: after a crash in between only this tells which
+/// format it has.
+pub(crate) const STATE: &[u8; 16] = b"groningen-map-3\n";
 /// Geometry is spread over files of about this size, so that cleaning up writes only the mostly dead ones again.
 const SEGMENT: u64 = 256 << 20;
 /// A place in the geometry is one number: the file (segment) above this bit, the byte in it below. Segment 0 is the
@@ -37,7 +41,9 @@ const MAGIC: &[u8; 16] = b"agentic-pack-01\n";
 pub struct Settings {
     pub format: u32,
     pub name: String,
-    pub level: String,
+    /// Name of the map in the paths of its pictures, in formats of before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     pub autosave_minutes: u32,
     pub saved_at: u64,
     /// Gigabytes of old geometry kept for undo.
@@ -68,126 +74,65 @@ pub struct Project {
     /// Smaller in tests.
     segment_size: u64,
     /// The files of `level/` that have a history, as this program last read or wrote them.
-    on_disk: LevelFiles,
+    on_disk: MapFiles,
+    /// It was in a format of before when it was opened: what did not go along to this one. Until it is saved the folder is as it was.
+    pub before: Option<Left>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ShapeRecord {
-    name: Arc<str>,
-    parts: Vec<Part>,
-    min: [f32; 3],
-    max: [f32; 3],
-    collision_node: bool,
-    billboard: Option<String>,
-    script: Option<String>,
-    hash: u64,
-    at: PackPos,
+pub(crate) struct ShapeRecord {
+    pub name: Arc<str>,
+    pub parts: Vec<Part>,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub script: Option<String>,
+    pub hash: u64,
+    pub at: PackPos,
 }
 
 type Pair<K, V> = (K, Option<V>, Option<V>);
 
 #[derive(Serialize, Deserialize)]
-struct ChangeRecord<O = Object> {
-    rev: u64,
-    at: u64,
-    by: Arc<str>,
-    why: Arc<str>,
-    objects: Vec<Pair<u64, Arc<O>>>,
+pub(crate) struct ChangeRecord<O = Object> {
+    pub rev: u64,
+    pub at: u64,
+    pub by: Arc<str>,
+    pub why: Arc<str>,
+    pub objects: Vec<Pair<u64, Arc<O>>>,
     /// Numbers of shape records.
-    shapes: Vec<Pair<Arc<str>, u32>>,
-    materials: Vec<Pair<Arc<str>, String>>,
-}
-
-/// An object as [`BEFORE_TILES`] wrote it.
-#[derive(Clone, Deserialize)]
-struct OldObject {
-    id: u64,
-    class: Arc<str>,
-    group: Arc<str>,
-    name: String,
-    pos: [f64; 3],
-    rot: Option<[f64; 9]>,
-    scale: Option<[f64; 3]>,
-    shape: Option<Arc<str>>,
-    nodes: Vec<[f64; 4]>,
-    extra: String,
-    rev: u64,
-    by: Arc<str>,
-    why: Arc<str>,
-    at: u64,
-}
-
-impl OldObject {
-    fn new(&self) -> Arc<Object> {
-        let o = self.clone();
-        Arc::new(Object {
-            id: o.id,
-            class: o.class,
-            group: o.group,
-            name: o.name,
-            pos: o.pos,
-            rot: o.rot,
-            scale: o.scale,
-            shape: o.shape,
-            nodes: o.nodes,
-            extra: o.extra,
-            tile: None,
-            rev: o.rev,
-            by: o.by,
-            why: o.why,
-            at: o.at,
-        })
-    }
-}
-
-impl State<OldObject> {
-    /// Without the history, which would keep what is no longer on the map.
-    fn new(self) -> State {
-        let mut shapes = self.shapes;
-        shapes.truncate(self.placed as usize);
-        State {
-            pack: self.pack,
-            pack_len: self.pack_len,
-            rev: self.rev,
-            next_id: self.next_id,
-            objects: self.objects.iter().map(|o| o.new()).collect(),
-            shapes,
-            placed: self.placed,
-            materials: self.materials,
-            history: vec![],
-        }
-    }
+    pub shapes: Vec<Pair<Arc<str>, u32>>,
+    pub materials: Vec<Pair<Arc<str>, String>>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct State<O = Object> {
-    pack: u64,
-    pack_len: u64,
-    rev: u64,
-    next_id: u64,
-    objects: Vec<Arc<O>>,
+pub(crate) struct State<O = Object, S = ShapeRecord> {
+    pub pack: u64,
+    pub pack_len: u64,
+    pub rev: u64,
+    pub next_id: u64,
+    pub objects: Vec<Arc<O>>,
     /// The first `placed` are the shapes of the world, the rest only live in the history.
-    shapes: Vec<ShapeRecord>,
-    placed: u32,
-    materials: Vec<(Arc<str>, String)>,
-    history: Vec<ChangeRecord<O>>,
+    pub shapes: Vec<S>,
+    pub placed: u32,
+    pub materials: Vec<(Arc<str>, String)>,
+    pub history: Vec<ChangeRecord<O>>,
 }
 
 type FileEdits = Vec<Pair<Arc<str>, u32>>;
 
-/// The files in the history. Behind the state in `state.bin`: versions of this program that do not know it read the rest all the same.
-#[derive(Serialize, Deserialize)]
-struct FileRecords {
-    contents: Vec<Arc<LevelFile>>,
+/// The files in the history.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct FileRecords {
+    pub contents: Vec<Arc<MapFile>>,
     /// Change number, and what it did, as numbers of `contents`.
-    changes: Vec<(u64, FileEdits)>,
+    pub changes: Vec<(u64, FileEdits)>,
 }
 
 impl FileRecords {
     fn of(history: &[Arc<Change>]) -> Self {
-        let mut contents: Vec<Arc<LevelFile>> = vec![];
-        let mut number: HashMap<*const LevelFile, u32> = HashMap::new();
-        let mut no = |f: &Option<Arc<LevelFile>>| {
+        let mut contents: Vec<Arc<MapFile>> = vec![];
+        let mut number: HashMap<*const MapFile, u32> = HashMap::new();
+        let mut no = |f: &Option<Arc<MapFile>>| {
             f.as_ref().map(|f| {
                 *number.entry(Arc::as_ptr(f)).or_insert_with(|| {
                     contents.push(f.clone());
@@ -411,23 +356,6 @@ impl Drop for Scratch {
     }
 }
 
-/// Files in `level/` that came with a merge. They stay for undo and redo, and are exported only while in use.
-const MERGED: &str = "merged-files.json";
-
-pub fn merged_files(dir: &Path) -> Result<BTreeSet<String>> {
-    match fs::read(dir.join(MERGED)) {
-        Ok(b) => Ok(serde_json::from_slice(&b)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(e) => Err(e).context(MERGED),
-    }
-}
-
-pub fn add_merged_files(dir: &Path, new: impl Iterator<Item = String>) -> Result<()> {
-    let mut all = merged_files(dir)?;
-    all.extend(new);
-    write_atomic(&dir.join(MERGED), &serde_json::to_vec_pretty(&all)?)
-}
-
 fn size_in_pack(s: &Shape) -> u64 {
     (size_of_val(s.vertices()) + size_of_val(s.indices())) as u64
 }
@@ -447,11 +375,11 @@ pub struct Snapshot {
     shapes: Vec<Arc<Shape>>,
     materials: Vec<Arc<Material>>,
     history: Vec<Arc<Change>>,
-    files: LevelFiles,
-    level: String,
+    files: MapFiles,
     rev: u64,
     next_id: u64,
     touched: BTreeSet<Place>,
+    plans: BTreeMap<Place, Plans>,
 }
 
 impl Snapshot {
@@ -462,10 +390,10 @@ impl Snapshot {
             materials: w.materials.values().cloned().collect(),
             history: w.history.clone(),
             files: w.files.clone(),
-            level: w.level.clone(),
             rev: w.rev,
             next_id: w.next_id,
             touched: w.touched.clone(),
+            plans: w.plans.clone(),
         }
     }
 }
@@ -478,14 +406,13 @@ impl Project {
     pub fn create(
         dir: &Path,
         name: &str,
-        level: &str,
         pack: PackWriter,
         world: &World,
     ) -> Result<Self> {
         let settings = Settings {
             format: FORMAT,
             name: name.to_owned(),
-            level: level.to_owned(),
+            level: None,
             autosave_minutes: 5,
             saved_at: now(),
             undo_gb: UNDO_GB,
@@ -500,8 +427,9 @@ impl Project {
             pack_len: len,
             saved_rev: 0,
             segment_size: SEGMENT,
-            // Writes those of the world, and leaves what an import put in the folder: that is read when it opens.
-            on_disk: LevelFiles::new(),
+            // Writes those of the world, and leaves what is in the folder already: that is read when it opens.
+            on_disk: MapFiles::new(),
+            before: None,
         };
         project.save(Snapshot::of(world))?;
         Ok(project)
@@ -515,43 +443,38 @@ impl Project {
 
     pub fn open(dir: &Path) -> Result<(Self, World)> {
         let settings = Self::settings_at(dir)?;
-        if ![FORMAT, BEFORE_TILES].contains(&settings.format) {
+        if ![before::BEFORE_TILES, before::LAST, FORMAT].contains(&settings.format) {
             bail!(
                 "this project has format {}, this program reads {FORMAT}",
                 settings.format
             );
         }
         let bytes = lz4_flex::decompress_size_prepended(&fs::read(dir.join("state.bin"))?)?;
-        let (mut state, rest): (State, _) = match settings.format {
-            BEFORE_TILES => {
-                let old: State<OldObject> = postcard::take_from_bytes(&bytes)?.0;
-                (old.new(), &[][..])
-            }
-            _ => postcard::take_from_bytes(&bytes)?,
-        };
-        // Behind the files.
-        let mut touched: BTreeSet<Place> = BTreeSet::new();
-        let files: Option<FileRecords> = match rest.is_empty() {
-            true => None,
-            false => {
+        let on_disk = files::read(&dir.join("level"))?;
+        let mut plans = BTreeMap::new();
+        let mut world_files = on_disk.clone();
+        let (mut state, files, touched, left) = match bytes.strip_prefix(STATE) {
+            Some(bytes) => {
+                let (state, rest) = postcard::take_from_bytes(bytes)?;
                 let (files, rest) = postcard::take_from_bytes(rest)?;
-                if !rest.is_empty() {
-                    touched = postcard::from_bytes(rest)?;
-                }
-                Some(files)
+                let (touched, rest) = postcard::take_from_bytes(rest)?;
+                plans = serde_json::from_slice(rest)?;
+                (state, files, touched, None)
+            }
+            None => {
+                let level = settings.level.as_deref().unwrap_or(shared::old::LEVEL);
+                let mut old = before::read(&bytes, settings.format, level)?;
+                world_files = before::files(&on_disk, level, &mut old.left)?;
+                (old.state, old.files, old.touched, Some(old.left))
             }
         };
         drop(bytes);
         let mut file_changes = HashMap::new();
-        for (rev, list) in files.iter().flat_map(|f| &f.changes) {
-            let contents = &files.as_ref().context("just seen")?.contents;
-            let content = |i: &Option<u32>| i.and_then(|i| contents.get(i as usize).cloned());
-            let list = list
-                .iter()
-                .map(|(k, b, a)| (k.clone(), content(b), content(a)));
+        for (rev, list) in &files.changes {
+            let content = |i: &Option<u32>| i.and_then(|i| files.contents.get(i as usize).cloned());
+            let list = list.iter().map(|(k, b, a)| (k.clone(), content(b), content(a)));
             file_changes.insert(*rev, list.collect::<Vec<_>>());
         }
-        let on_disk = files::read(&dir.join("level"))?;
         let (segment, len) = split(state.pack_len);
         if fs::metadata(pack_path(dir, state.pack, segment))?.len() < len {
             bail!("the geometry files of this project are incomplete");
@@ -567,7 +490,7 @@ impl Project {
         };
         for o in &mut state.objects {
             let o = Arc::make_mut(o);
-            for s in [&mut o.class, &mut o.group, &mut o.by, &mut o.why] {
+            for s in [&mut o.group, &mut o.by, &mut o.why] {
                 intern(s);
             }
             o.shape.as_mut().map(&mut intern);
@@ -581,8 +504,6 @@ impl Project {
                     parts: r.parts,
                     min: Vec3::from(r.min),
                     max: Vec3::from(r.max),
-                    collision_node: r.collision_node,
-                    billboard: r.billboard,
                     script: r.script,
                     hash: r.hash,
                     geometry: mapped(&mut maps, dir, state.pack, r.at)?,
@@ -598,11 +519,11 @@ impl Project {
             )?))
         };
         let mut world = World {
-            level: settings.level.clone(),
             rev: state.rev,
             next_id: state.next_id,
             touched,
-            files: on_disk.clone(),
+            plans,
+            files: world_files,
             shapes: shapes[..state.placed as usize]
                 .iter()
                 .map(|s| (s.name.clone(), s.clone()))
@@ -646,6 +567,7 @@ impl Project {
             saved_rev: state.rev,
             segment_size: SEGMENT,
             on_disk,
+            before: left,
         };
         Ok((project, world))
     }
@@ -691,7 +613,7 @@ impl Project {
         Ok(both)
     }
 
-    fn write_files(&mut self, files: &LevelFiles) -> Result<()> {
+    fn write_files(&mut self, files: &MapFiles) -> Result<()> {
         let level = self.dir.join("level");
         for (name, f) in files {
             if self.on_disk.get(name) != Some(f) {
@@ -780,8 +702,6 @@ impl Project {
             parts: s.parts.clone(),
             min: s.min.into(),
             max: s.max.into(),
-            collision_node: s.collision_node,
-            billboard: s.billboard.clone(),
             script: s.script.clone(),
             hash: s.hash,
             at: s.packed.lock().expect("just packed").1,
@@ -823,18 +743,23 @@ impl Project {
                 })
                 .collect(),
         };
-        let mut bytes = postcard::to_stdvec(&state)?;
+        let mut bytes = STATE.to_vec();
+        bytes.extend(postcard::to_stdvec(&state)?);
         bytes.extend(postcard::to_stdvec(&FileRecords::of(&snap.history))?);
         bytes.extend(postcard::to_stdvec(&snap.touched)?);
+        // Leaves out what is not there, which only JSON can read back.
+        serde_json::to_writer(&mut bytes, &snap.plans)?;
         // The length in front of the packed bytes is 32 bits; more would leave a project that no longer opens.
         if u32::try_from(bytes.len()).is_err() {
             bail!("the project has grown past 4 GB and was not saved");
         }
         let bytes = lz4_flex::compress_prepend_size(&bytes);
+        self.keep_before()?;
         self.write_files(&snap.files)?;
         write_atomic(&self.dir.join("state.bin"), &bytes)?;
         self.settings.format = FORMAT;
-        self.settings.level = snap.level;
+        self.settings.level = None;
+        self.before = None;
         self.settings.saved_at = now();
         self.write_settings()?;
         (self.pack_len, self.saved_rev) = (len, snap.rev);
@@ -853,6 +778,54 @@ impl Project {
             Ok((s, new))
         });
         there.collect()
+    }
+
+    /// A project in a format of before is copied to a folder in it before anything is written, for an editor of before cannot open it afterwards.
+    /// Put over the project, that folder brings back all work as it was. It has no pictures: those are never changed or removed.
+    pub fn keep_before(&self) -> Result<()> {
+        if self.before.is_none() {
+            return Ok(());
+        }
+        let to = self.dir.join(self.kept_as());
+        if to.exists() {
+            return Ok(());
+        }
+        // It has its name only once it is complete.
+        let half = to.with_extension("tmp");
+        fs::remove_dir_all(&half).or_else(|e| if half.exists() { Err(e) } else { Ok(()) })?;
+        fs::create_dir_all(half.join("level"))?;
+        let files = |from: &Path, to: &Path| -> Result<()> {
+            for e in fs::read_dir(from)? {
+                let e = e?;
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                let other = name.starts_with('.') || name.starts_with("meshes-") || name.ends_with(".tmp");
+                if e.file_type()?.is_file() && !other {
+                    fs::copy(e.path(), to.join(&*name))?;
+                }
+            }
+            Ok(())
+        };
+        files(&self.dir, &half)?;
+        files(&self.dir.join("level"), &half.join("level"))?;
+        let tiles = self.dir.join("tiles");
+        if tiles.is_dir() {
+            copy_tree(&tiles, &half.join("tiles"))?;
+        }
+        let last = split(self.pack_len).0;
+        for n in 0..=last {
+            let (from, to) = (pack_path(&self.dir, self.pack, n), pack_path(&half, self.pack, n));
+            // Only the last one is still written to. The others are gigabytes, so they are the same file under a second name where that can be.
+            if from.is_file() && (n == last || fs::hard_link(&from, &to).is_err()) {
+                fs::copy(&from, &to)?;
+            }
+        }
+        Ok(fs::rename(half, to)?)
+    }
+
+    /// The folder of [`Project::keep_before`]. One for each time it was saved: who goes back to an editor of before and works on gets another.
+    pub fn kept_as(&self) -> String {
+        format!("before-{}", self.settings.saved_at)
     }
 
     pub fn write_settings(&self) -> Result<()> {
@@ -879,9 +852,6 @@ impl Project {
             }
         }
         copy_tree(&self.dir.join("level"), &dir.join("level"))?;
-        if self.dir.join(MERGED).is_file() {
-            fs::copy(self.dir.join(MERGED), dir.join(MERGED))?;
-        }
         let mut copy = Self {
             dir: dir.to_owned(),
             settings: Settings {
@@ -890,6 +860,7 @@ impl Project {
                 ..self.settings.clone()
             },
             on_disk: self.on_disk.clone(),
+            before: None,
             ..*self
         };
         if let Some(name) = dir.file_name() {
@@ -953,8 +924,6 @@ mod tests {
             vec![part],
             vertices,
             vec![0, 1, 2],
-            false,
-            None,
             None,
         )
     }
@@ -973,11 +942,8 @@ mod tests {
     fn geometry_is_split_into_segments_and_mostly_dead_ones_are_cleaned_up() {
         let dir = std::env::temp_dir().join(format!("agentic-segments-{}", std::process::id()));
         fs::create_dir_all(dir.join("level")).unwrap();
-        let mut w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
-        let mut p = Project::create(&dir, "a", "l", PackWriter::create(&dir).unwrap(), &w).unwrap();
+        let mut w = World::default();
+        let mut p = Project::create(&dir, "a", PackWriter::create(&dir).unwrap(), &w).unwrap();
         // Room for three shapes of these.
         p.segment_size = 300;
         let put = |w: &mut World, name: &str, x: f32| {
@@ -1035,11 +1001,8 @@ mod tests {
     fn a_worn_single_file_of_before_segments_is_moved_into_segments() {
         let dir = std::env::temp_dir().join(format!("agentic-single-{}", std::process::id()));
         fs::create_dir_all(dir.join("level")).unwrap();
-        let mut w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
-        let mut p = Project::create(&dir, "a", "l", PackWriter::create(&dir).unwrap(), &w).unwrap();
+        let mut w = World::default();
+        let mut p = Project::create(&dir, "a", PackWriter::create(&dir).unwrap(), &w).unwrap();
         let mut put = |p: &mut Project, x: f32| {
             let d = Draft {
                 shapes: ["a", "b"]
@@ -1071,11 +1034,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("agentic-store-{}", std::process::id()));
         let (a, b) = (root.join("a"), root.join("b"));
         fs::create_dir_all(a.join("level")).unwrap();
-        let mut w = World {
-            level: "l".into(),
-            ..Default::default()
-        };
-        let mut p = Project::create(&a, "a", "l", PackWriter::create(&a).unwrap(), &w).unwrap();
+        let mut w = World::default();
+        let mut p = Project::create(&a, "a", PackWriter::create(&a).unwrap(), &w).unwrap();
         for x in [1.0, 2.0] {
             let d = Draft {
                 shapes: vec![("s".into(), Some(shape("s", x)))],

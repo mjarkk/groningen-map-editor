@@ -9,20 +9,21 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use shared::api::{Blob, Code, MOST_CLAIMS, NewVersion, Publish, TileState};
 use shared::grid::{Place, Tile};
+use shared::tile::Manifest;
 
-use crate::claims::SERVER;
+use crate::claims::{Lock, SERVER};
 use crate::divide::{Buildings, cut_model};
 use crate::ground;
-use crate::model::{Object, Shape, World};
+use crate::model::{Kind, Object, Shape, World};
 use crate::remote::{Refused, Server};
-use crate::tile::{self, Blobs, Loading, Manifest};
+use crate::tile::{self, Blobs, Loading};
 
 const NOTE: &str = "The ground of this tile, which was in base";
 
 #[derive(Debug, Default)]
 pub struct HandedOut {
     pub tiles: Vec<Place>,
-    /// Somebody has these claimed. Their ground is still in `base`, for the next time.
+    /// Somebody has these claimed, or they have a plan that this program does not know. Their ground is still in `base`, for the next time.
     pub left: Vec<Place>,
 }
 
@@ -85,7 +86,10 @@ impl Work<'_> {
     fn send(&self, new: &[(&TileState, Manifest)], keep: bool) -> Result<()> {
         let (mut files, mut tiles) = (BTreeMap::new(), vec![]);
         for (before, m) in new {
-            let list = m.store(self.blobs)?;
+            if let Some(format) = tile::unknown_plan(&m.plans) {
+                bail!("tile {} {}", m.tile, Lock::Plan(format.into()));
+            }
+            let list = tile::store_list(m, self.blobs)?;
             // As the others will read it.
             tile::read(self.blobs, &list.sha256, before.id)?;
             let own = m.blobs();
@@ -116,7 +120,7 @@ impl Work<'_> {
                 let before = now.get(p).with_context(|| format!("{p} is gone"))?;
                 let mut m = self.manifest(before)?;
                 change(before, &mut m)?;
-                if before.manifest.as_ref() != Some(&m.store(self.blobs)?) {
+                if before.manifest.as_ref() != Some(&tile::store_list(&m, self.blobs)?) {
                     new.push((before, m));
                 }
             }
@@ -133,9 +137,12 @@ impl Work<'_> {
 /// be published any more. This can be done again for those, and also after it was broken off.
 pub fn hand_out(server: &Server, blobs: &Blobs, dir: &Path, say: &dyn Fn(String)) -> Result<HandedOut> {
     let work = Work { server, blobs };
-    let me = server.me()?.name;
+    let me = server.me_to_write()?.name;
     let seen = work.states()?;
     let base = seen.get(&Place::Base).context("the map has no base yet")?;
+    if seen.values().any(|t| t.unconverted) {
+        bail!("the server is still converting tiles; do this again when that is done");
+    }
     if let Some(c) = &base.claim {
         bail!("base is claimed by {}", c.by);
     }
@@ -154,7 +161,7 @@ pub fn hand_out(server: &Server, blobs: &Blobs, dir: &Path, say: &dyn Fn(String)
         let m = work.manifest(t)?;
         last = m.objects.iter().map(|o| o.id).fold(last, u64::max);
         let own = t.id.tile().and_then(|tile| pieces.get(&tile));
-        if t.claim.is_none() && own.is_some_and(|own| !has(&m, own)) {
+        if t.claim.is_none() && tile::unknown_plan(&m.plans).is_none() && own.is_some_and(|own| !has(&m, own)) {
             wanting.push(t.id);
         }
     }
@@ -172,7 +179,7 @@ pub fn hand_out(server: &Server, blobs: &Blobs, dir: &Path, say: &dyn Fn(String)
                 last += 1;
                 (Object { id: last, ..o.clone() }, s.clone())
             });
-            m.add(&own.collect::<Vec<_>>(), &from, blobs)
+            tile::add(m, &own.collect::<Vec<_>>(), &from, blobs)
         })?;
         done.tiles.extend(got);
         say(format!("{} of {} tiles have their own ground", done.tiles.len(), wanting.len()));
@@ -207,11 +214,12 @@ pub fn hand_out(server: &Server, blobs: &Blobs, dir: &Path, say: &dyn Fn(String)
                 stay.push((Object { id, ..o.clone() }, s.clone()));
             }
         }
-        m.add(&stay, &from, blobs)?;
+        tile::add(m, &stay, &from, blobs)?;
         m.objects.sort_by_key(|o| o.id);
-        let group = m.objects.iter_mut().find(|o| &*o.class == "SimGroup" && format!("{}/{}", o.group, o.name) == *group);
+        let group = m.objects.iter_mut().find(|o| o.kind == Kind::Group && ground::below(&o.group, &o.name) == *group);
         // Named there, the material stays in base, also when no model uses it.
-        group.context("the group of the ground is not in base")?.fields[ground::FIELD] = material.clone().into();
+        let group = group.context("the group of the ground is not in base")?;
+        group.fields.insert(ground::FIELD.into(), material.clone().into());
         Ok(())
     })?;
     Ok(done)
@@ -227,7 +235,7 @@ fn move_ground(base: &mut Manifest, to: &mut Manifest) -> Result<Vec<Arc<str>>> 
         base.objects = rest;
         // It has it already when `hand_out` was broken off.
         if !to.shapes.contains_key(name) {
-            to.add_materials(model.parts.iter().map(|p| &*p.material), base)?;
+            tile::add_materials(to, model.parts.iter().map(|p| &*p.material), base)?;
             to.packs.insert(model.blob.clone(), base.packs[&model.blob].clone());
             to.shapes.insert(name.clone(), model);
             to.objects.extend::<Vec<_>>(ground);
@@ -243,7 +251,7 @@ fn move_ground(base: &mut Manifest, to: &mut Manifest) -> Result<Vec<Arc<str>>> 
 pub fn take_ground(server: &Server, blobs: &Blobs, places: &BTreeSet<Place>, dry_run: bool) -> Result<BTreeMap<Place, Vec<Arc<str>>>> {
     const TRIES: usize = 5;
     let work = Work { server, blobs };
-    let me = server.me()?.name;
+    let me = server.me_to_write()?.name;
     for tried in 1.. {
         let seen = work.states()?;
         let state = seen.get(&Place::Base).context("the map has no base yet")?;
@@ -296,14 +304,14 @@ mod tests {
         let c = [v(-1., -1.), v(1., -1.), v(1., 1.), v(-1., 1.)];
         let mut mesh = Mesh::default();
         mesh.triangles.insert((2, "grass".into()), vec![[c[0], c[1], c[2]], [c[0], c[2], c[3]]]);
-        mesh.into_shape(name.into(), None, None)
+        mesh.into_shape(name.into(), None)
     }
 
     fn placed(shape: &str, tile: Place) -> Draft {
         let o = Object {
             id: 0,
-            class: "TSStatic".into(),
-            group: "main/outer".into(),
+            kind: Kind::Model,
+            group: "outer".into(),
             name: "".into(),
             pos: [0.0; 3],
             rot: None,
@@ -317,7 +325,7 @@ mod tests {
             why: "".into(),
             at: 0,
         };
-        let grass = Material::parse("grass", &json!({"Stages": [{"baseColorMap": "/levels/l/art/grass.dds"}]})).unwrap();
+        let grass = Material::parse("grass", &json!({"color_map": "art/grass.dds"})).unwrap();
         Draft {
             objects: vec![(1, Some(o))],
             shapes: vec![(shape.into(), Some(plate(shape)))],
@@ -333,7 +341,7 @@ mod tests {
         fs::write(dir.join("level/art/grass.dds"), "a picture").unwrap();
         let blobs = Blobs::at(dir.join("blobs"));
         let write = |place: Place, draft: Draft| {
-            let mut w = World { level: "l".into(), ..Default::default() };
+            let mut w = World::default();
             w.commit(SERVER, "", draft);
             let pictures = Pictures::of(&dir.join("level"), dir.join("pictures.json")).unwrap();
             tile::write(&w, place, &pictures, &[], &blobs).unwrap()
@@ -343,26 +351,26 @@ mod tests {
         assert!(pieces.len() >= 25, "{}", pieces.len());
         let (_, mut m) = write(Place::At(A), Draft::default());
         assert!(!has(&m, &pieces[&A]));
-        m.add(&pieces[&A], &base, &blobs).unwrap();
-        let list = m.store(&blobs).unwrap();
+        tile::add(&mut m, &pieces[&A], &base, &blobs).unwrap();
+        let list = tile::store_list(&m, &blobs).unwrap();
         let m = tile::read(&blobs, &list.sha256, Place::At(A)).unwrap();
         assert!(has(&m, &pieces[&A]));
         assert_eq!((m.objects.len(), m.materials.len(), m.files.len(), m.packs.len()), (1, 1, 1, 1));
         // A piece that stayed behind is the same one the next time.
         let mut rest = base.clone();
         (rest.objects, rest.shapes, rest.packs) = Default::default();
-        rest.add(&pieces[&A], &base, &blobs).unwrap();
+        tile::add(&mut rest, &pieces[&A], &base, &blobs).unwrap();
         let again = cut(&rest, &dir, &blobs).unwrap();
         assert_eq!(again.keys().collect::<Vec<_>>(), [&A]);
         assert!(again[&A][0].1.same_content(&pieces[&A][0].1));
 
         // Who has the tile claimed takes it out, and what others need stays.
-        rest.add(&pieces[&B], &base, &blobs).unwrap();
+        tile::add(&mut rest, &pieces[&B], &base, &blobs).unwrap();
         let before = rest.clone();
         let (_, mut m) = write(Place::At(A), Draft::default());
         let names = move_ground(&mut rest, &mut m).unwrap();
         assert_eq!(names, [pieces[&A][0].1.name.clone()]);
-        let list = m.store(&blobs).unwrap();
+        let list = tile::store_list(&m, &blobs).unwrap();
         let mut m = tile::read(&blobs, &list.sha256, Place::At(A)).unwrap();
         assert!(has(&m, &pieces[&A]));
         assert_eq!((m.objects.len(), m.materials.len(), m.files.len(), m.packs.len()), (1, 1, 1, 1));
@@ -375,7 +383,7 @@ mod tests {
         assert_eq!(move_ground(&mut rest, &mut m).unwrap(), names);
         assert_eq!((m.objects.len(), rest.objects.len()), (1, 1));
 
-        let name = format!("{}{A}.dae", ground::FOLDER);
+        let name = format!("{}{A}.dae", shared::tile::AUTOMATIC);
         let (list, _) = write(Place::At(A), placed(&name, Place::At(A)));
         assert!(tile::read(&blobs, &list.sha256, Place::At(A)).is_err(), "automatic ground is in no tile");
         fs::remove_dir_all(dir).unwrap();

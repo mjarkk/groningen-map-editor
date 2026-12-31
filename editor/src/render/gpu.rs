@@ -943,7 +943,7 @@ impl Gpu {
         data[..4].copy_from_slice(&material.color);
         data[4] = material.roughness;
         data[5] = material.metallic;
-        data[6] = material.alpha_ref.unwrap_or(-1.0);
+        data[6] = material.cutoff.unwrap_or(-1.0);
         data[7] = flags as f32;
         data[8..11].copy_from_slice(&material.detail_strength);
         data[12..14].copy_from_slice(&material.detail_scale);
@@ -968,7 +968,7 @@ impl Gpu {
             layout: &self.material_layout,
             entries: &entries,
         });
-        let pipeline = match (material.translucent, material.alpha_ref) {
+        let pipeline = match (material.translucent, material.cutoff) {
             (false, Some(_)) => 4 + material.two_sided as usize,
             (translucent, _) => material.two_sided as usize + 2 * translucent as usize,
         };
@@ -1156,7 +1156,7 @@ impl Gpu {
         for (batch, part) in self.sorted(batches).into_iter().flatten() {
             let b = &batches[batch as usize];
             let material = self.scene.kinds[b.kind].levels[b.level].parts[part as usize].1;
-            match self.scene.surfaces[material as usize].material.alpha_ref {
+            match self.scene.surfaces[material as usize].material.cutoff {
                 Some(_) => holes.push((batch, part)),
                 None => solid.push((batch, part)),
             }
@@ -1595,10 +1595,7 @@ mod tests {
     /// Twelve walls next to each other, each with a texture of its own of 1024 x 1024, 5.6 MB with its smaller versions.
     fn world(dir: &Path) -> World {
         std::fs::create_dir_all(dir.join("level/art")).unwrap();
-        let mut world = World {
-            level: "l".into(),
-            ..Default::default()
-        };
+        let mut world = World::default();
         let mut draft = Draft::default();
         for i in 0..12u32 {
             let picture = image::RgbaImage::from_fn(1024, 1024, |x, y| {
@@ -1607,8 +1604,7 @@ mod tests {
             picture
                 .save(dir.join(format!("level/art/{i}.png")))
                 .unwrap();
-            let definition = serde_json::json!({"name": format!("m{i}"), "class": "Material", "version": 1.5,
-                "Stages": [{"baseColorMap": format!("/levels/l/art/{i}.png")}, {}, {}, {}]});
+            let definition = serde_json::json!({"color_map": format!("art/{i}.png")});
             let name = format!("m{i}");
             let material = Material::parse(&name, &definition).unwrap();
             draft.materials.push((name.as_str().into(), Some(material)));
@@ -1657,7 +1653,7 @@ mod tests {
             },
             width: 1600,
             height: 900,
-            mode: Mode::Game,
+            mode: Mode::Full,
             marked: vec![],
             lines: vec![],
             flats: vec![],
@@ -1759,7 +1755,7 @@ mod tests {
                     _ => camera(kind, i as f32 / frames.max(1) as f32),
                 };
                 let view = View {
-                    camera, width, height, mode: Mode::Game,
+                    camera, width, height, mode: Mode::Full,
                     marked: vec![], lines: vec![], flats: vec![], on_top: false,
                 };
                 gpu.times.lock().clear();

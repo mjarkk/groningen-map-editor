@@ -93,6 +93,21 @@ fn may_upload(app: &App, tx: &Transaction, caller: &Caller, now: u64) -> Result<
     }
 }
 
+/// Announces a file that the server itself makes. False when it is there already; a fault while it is being deleted.
+pub fn announce(tx: &Transaction, blob: &Blob, now: u64) -> Result<bool, Fault> {
+    match known(tx, &blob.sha256)? {
+        Some(k) if k.deleting => return Err(Fault::storage("a file is being deleted")),
+        Some(k) if k.verified => return Ok(false),
+        _ => {}
+    }
+    tx.execute(
+        "INSERT INTO blobs (sha256, size, announced) VALUES (?, ?, ?)
+         ON CONFLICT DO UPDATE SET size = excluded.size, announced = excluded.announced",
+        params![Text(&blob.sha256), blob.size, now],
+    )?;
+    Ok(true)
+}
+
 struct Known {
     size: u64,
     verified: bool,

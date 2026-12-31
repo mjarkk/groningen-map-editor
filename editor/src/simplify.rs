@@ -7,9 +7,10 @@ use meshopt::{SimplifyOptions, VertexDataAdapter, simplify_with_attributes_and_l
 
 use crate::build::Triangle;
 use crate::model::Vertex;
+use crate::render::{MESH_QUALITY, SCREEN_HEIGHT};
 
-/// Screen height in pixels over what it shows at one metre, at 1440 lines and 65 degrees, times the game's mesh quality "High".
-const SCREEN: f32 = 1440.0 / (2.0 * 0.637_070_3) * 1.5;
+/// Screen height in pixels over what it shows at one metre, at 65 degrees.
+const SCREEN: f32 = SCREEN_HEIGHT / (2.0 * 0.637_070_3) * MESH_QUALITY;
 /// Loose parts thinner than this many pixels on the screen can go without a visible jump.
 const THINNEST: f32 = 0.75;
 
@@ -25,7 +26,7 @@ pub fn in_use_until(radius: f32, detail: i32) -> f32 {
 
 /// From how far a loose part this thick cannot be seen any more.
 pub fn seen_until(thickness: f32) -> f32 {
-    thickness * SCREEN / 1.5 / THINNEST
+    thickness * SCREEN / MESH_QUALITY / THINNEST
 }
 
 fn pos(v: &Vertex) -> Vec3 {
