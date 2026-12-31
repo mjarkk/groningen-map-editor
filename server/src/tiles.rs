@@ -19,6 +19,7 @@ use crate::app::{App, Token};
 use crate::blobs;
 use crate::days;
 use crate::db::Text;
+use crate::ground;
 use crate::people::Caller;
 use crate::storage::AT_ONCE;
 
@@ -272,23 +273,28 @@ pub async fn release(
     .await
 }
 
-/// Everything a publication needs, except that the files are in the storage. Gives the ones to look for there.
+/// Everything a publication needs, except that the files are in the storage. Gives the ones to look for there, and the list of
+/// `base` when it changes without a claim on it: then only the ground of the other tiles may leave it.
 fn may_publish(
     app: &App,
     tx: &Transaction,
     caller: &Caller,
     tiles: &[NewVersion],
     now: u64,
-) -> Result<Vec<Blob>, Fault> {
-    let places: Vec<Place> = tiles.iter().map(|t| t.tile).collect();
-    only_admins_for_base(caller, &places)?;
+) -> Result<(Vec<Blob>, Option<Blob>), Fault> {
+    if let [only] = tiles {
+        only_admins_for_base(caller, &[only.tile])?;
+    }
     app.ends.settle(tx, now)?;
     let (mut not_yours, mut others, mut outdated) = (Vec::new(), Vec::new(), Vec::new());
+    let mut base = None;
     for new in tiles {
         let state = state(tx, new.tile, now)?;
-        match &state.claim {
-            Some(claim) if claim.by == caller.name => {}
-            other => {
+        let is_base = new.tile == Place::Base;
+        match (&state.claim, &state.manifest) {
+            (Some(claim), _) if claim.by == caller.name && (!is_base || caller.is_admin()) => {}
+            (None, Some(list)) if is_base && tiles.len() > 1 => base = Some(list.clone()),
+            (other, _) => {
                 not_yours.push(new.tile);
                 others.extend(other.clone());
             }
@@ -333,7 +339,7 @@ fn may_publish(
         }
     }
     if missing.is_empty() {
-        Ok(unverified)
+        Ok((unverified, base))
     } else {
         Err(Fault::missing_blobs(missing))
     }
@@ -357,18 +363,22 @@ pub async fn publish(
     }
 
     let (ask, share) = (tiles.clone(), app.clone());
-    let unverified = app
+    let (unverified, base) = app
         .change_as(token, Role::Member, move |tx, caller, now| {
             may_publish(&share, tx, caller, &ask, now)
         })
         .await?;
     verify(&app, token, unverified).await?;
+    if let Some(base) = &base {
+        ground::only_that_leaves(&app, &base.sha256, &tiles).await?;
+    }
 
     // Meanwhile anything may have changed, so all of it is checked again.
     let share = app.clone();
     let published = app
         .change_as(token, Role::Member, move |tx, caller, now| {
-            let unverified = may_publish(&share, tx, caller, &tiles, now)?;
+            // Not what leaves `base`: its version is still the same, and an admin who had it claimed may do all with it.
+            let (unverified, _) = may_publish(&share, tx, caller, &tiles, now)?;
             if !unverified.is_empty() {
                 let missing = unverified.into_iter().map(|b| b.sha256).collect();
                 return Err(Fault::missing_blobs(missing));

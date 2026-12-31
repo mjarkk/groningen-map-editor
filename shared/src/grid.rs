@@ -130,6 +130,20 @@ impl Tile {
         t
     }
 
+    /// The name of the part of a model that lies in this tile: `a/b.dae` -> `a/b.16984-10641.dae`
+    pub fn name_in(self, name: &str) -> String {
+        match name.rsplit_once('.') {
+            Some((stem, end)) if !end.contains('/') => format!("{stem}.{self}.{end}"),
+            _ => format!("{name}.{self}"),
+        }
+    }
+
+    /// The tile that a name of [`Tile::name_in`] is about.
+    pub fn of_part(name: &str) -> Option<Self> {
+        let mut ends = name.rsplit('.').take(2);
+        ends.find_map(|end| end.parse::<Place>().ok()?.tile())
+    }
+
     pub fn neighbours(self) -> impl Iterator<Item = Self> {
         let around = (-1i64..=1).flat_map(|dx| (-1i64..=1).map(move |dy| (dx, dy)));
         around.filter(|d| *d != (0, 0)).filter_map(move |(dx, dy)| {

@@ -296,6 +296,44 @@ async fn the_server_reads_what_r2_tells_no_checksum_of() {
 }
 
 #[tokio::test]
+async fn ground_leaves_base_by_the_lists_in_r2() {
+    let (bench, fake, kim) = with_r2().await;
+    let list = |shapes, objects| {
+        let list = json!({"packs": {}, "shapes": shapes, "objects": objects});
+        zstd::encode_all(list.to_string().as_bytes(), 1).unwrap()
+    };
+    let name = format!("ground.{A}.dae");
+    let full = list(json!({&name: {}}), json!([{"shape": &name}]));
+    let empty = list(json!({}), json!([]));
+    let send = async |token: &str, contents: &[&[u8]]| {
+        for upload in bench.announce(token, contents).await.blobs {
+            let content = contents.iter().find(|c| blob(c).sha256 == upload.sha256);
+            assert_eq!(put(&upload, content.unwrap()).await, 200);
+        }
+    };
+    bench.claim(OWNER, &["base"]).await.good::<Claims>();
+    send(OWNER, &[&full]).await;
+    bench
+        .publish(OWNER, &[("base", 0, &full)])
+        .await
+        .good::<Published>();
+    bench.claim(&kim, &[A]).await.good::<Claims>();
+    send(&kim, &[&empty]).await;
+    let new = |own| [(A, 0, own), ("base", 1, &empty[..])];
+    bench
+        .publish(&kim, &new(&empty))
+        .await
+        .refused(403, "not_allowed");
+    fake.set(|c| c.broken = true);
+    bench
+        .publish(&kim, &new(&full))
+        .await
+        .refused(500, "failed");
+    fake.set(|c| c.broken = false);
+    bench.publish(&kim, &new(&full)).await.good::<Published>();
+}
+
+#[tokio::test]
 async fn a_checksum_that_r2_tells_is_compared() {
     let (bench, fake, kim) = with_r2().await;
     let upload = bench.announce(&kim, &[b"content"]).await.blobs.remove(0);

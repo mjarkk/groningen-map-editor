@@ -8,6 +8,7 @@ pub mod config;
 pub mod days;
 pub mod db;
 pub mod feedback;
+pub mod ground;
 pub mod page;
 pub mod people;
 pub mod presence;

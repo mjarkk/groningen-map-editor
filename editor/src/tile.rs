@@ -141,7 +141,12 @@ impl Manifest {
         for (o, _) in new {
             self.objects.push(item(o)?);
         }
-        for name in shapes.iter().flat_map(|s| s.materials()) {
+        self.add_materials(shapes.iter().flat_map(|s| s.materials()), from)
+    }
+
+    /// With their pictures.
+    pub fn add_materials<'a>(&mut self, names: impl Iterator<Item = &'a str>, from: &Self) -> Result<()> {
+        for name in names {
             let (name, material) = from.materials.get_key_value(name).with_context(|| format!("the material {name} is missing"))?;
             if self.materials.get(name).is_some_and(|m| m != material) {
                 bail!("tile {} has another material with the name {name}", self.tile);
