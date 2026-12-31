@@ -1,0 +1,65 @@
+{
+ "note": "Starting locations of the level: p = middle of the car on the ground (local), heading in degrees (0 = east, 90 = north) = where the nose points. The first is the default. Pictures: data/spawns/<name>.jpg",
+ "points": [
+  {
+   "tile": "groningen",
+   "name": "spawn_groningen",
+   "title": "Praxis car park",
+   "about": "On a parking space in front of the store, nose towards the exit.",
+   "p": [
+    -463.65,
+    562.89,
+    0.68
+   ],
+   "heading": 117.5
+  },
+  {
+   "tile": "station",
+   "name": "spawn_station",
+   "title": "Main station",
+   "about": "Parking space along the street by the main station.",
+   "p": [
+    -2257.63,
+    -583.71,
+    3.49
+   ],
+   "heading": 184.7
+  },
+  {
+   "tile": "rivieren",
+   "name": "spawn_rivieren",
+   "title": "Rivierenbuurt",
+   "about": "Parking space along the street in the Rivierenbuurt, near the flats.",
+   "p": [
+    -2111.41,
+    -1135.37,
+    0.89
+   ],
+   "heading": 200.9
+  },
+  {
+   "tile": "europapark",
+   "name": "spawn_europapark",
+   "title": "Europapark",
+   "about": "Large car park in the south-east.",
+   "p": [
+    -281.61,
+    -1384.27,
+    1.18
+   ],
+   "heading": 228.9
+  },
+  {
+   "tile": "west_s",
+   "name": "spawn_west_s",
+   "title": "Oosterpoort",
+   "about": "Parking space along the street, in the middle of the map.",
+   "p": [
+    -1239.74,
+    -601.31,
+    1.18
+   ],
+   "heading": 104.5
+  }
+ ]
+}

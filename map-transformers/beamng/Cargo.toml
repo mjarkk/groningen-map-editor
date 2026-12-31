@@ -1,0 +1,31 @@
+[package]
+name = "transformer"
+version = "0.1.0"
+edition = "2024"
+description = "Turns the map of the Groningen map editor into a level for BeamNG.drive"
+publish = false
+
+# A project of its own, not a member of the workspace of the editor and the server above it.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bcdec_rs = "0.2.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+meshopt = "0.7.0"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+mlua = { version = "0.12", features = ["luajit", "vendored", "serde"] }
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
