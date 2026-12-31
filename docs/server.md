@@ -37,6 +37,10 @@ the map, and goes when the person claims the tile there. For the others it stays
 - A tile without a version has version 0 and no manifest: nothing was made there yet. Which tiles may be claimed is fixed in `shared/src/province.rs`: all that the province of
   Groningen touches, and those that have a version.
 
+## Checklist
+
+`GET /checklist.md`, outside the API and without a token, is `server/checklist.md`: common pitfalls to check before publishing a tile. The editor only gives agents the link.
+
 ## API
 
 `shared/src/api.rs` has the types. JSON under `/api/v1`, with `Authorization: Bearer <token>`. An error is `{"error": "<sentence for people>", "code": "<word>"}` with a fitting status: 400 `bad_request`,

@@ -173,6 +173,16 @@ async fn the_page_and_its_protection() {
 }
 
 #[tokio::test]
+async fn anybody_can_read_the_checklist() {
+    let bench = Bench::new();
+    let request = Request::get("/checklist.md").body(Body::empty()).unwrap();
+    let list = bench.send(request).await;
+    assert_eq!(list.status, 200);
+    assert_eq!(list.headers["content-type"], "text/markdown; charset=utf-8");
+    assert!(list.good_text().starts_with("# Checklist"));
+}
+
+#[tokio::test]
 async fn texts_are_compressed_and_files_are_not() {
     let bench = Bench::new();
     let content = [b'a'; 10_000];

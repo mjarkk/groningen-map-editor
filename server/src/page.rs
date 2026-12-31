@@ -14,6 +14,15 @@ const MISSING: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">
     <pre>cd web &amp;&amp; npm ci &amp;&amp; npm run build\ncargo build --release -p server</pre>\
     <p>The rest of the server works without it.</p></html>";
 
+/// Public on purpose: whatever an agent fetches it with has no token.
+pub async fn checklist() -> impl IntoResponse {
+    let headers = [
+        (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (headers, include_str!("../checklist.md"))
+}
+
 pub async fn start() -> Response {
     find("index.html").unwrap_or_else(|| {
         let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];

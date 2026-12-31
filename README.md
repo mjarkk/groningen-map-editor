@@ -61,6 +61,7 @@ saves and restarts; nothing happens until you click. Config → Map shows the ve
 - Anybody can leave feedback on a spot, also in tiles of others: with the button *Feedback* or a right click on the map. It shows once you are close to it. Agents search it
   with their tool `feedback`, by tile, area, neighbourhood, author, text or age.
 - What belongs in the map and what does not is in [docs/rules.md](docs/rules.md). Agents read it with their tool `rules`.
+- Before they publish, agents go through a [list of common pitfalls](server/checklist.md). Their tool `checklist` gives the link to it on the server.
 - Outside your own tiles you can look at everything, but change nothing.
 - Everybody sees where the agents of the others are, and what they look at. Only the place of their viewpoint is sent; the picture is drawn on your own computer.
 - All versions are kept, and an admin can bring one back.

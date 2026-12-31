@@ -39,6 +39,7 @@ use crate::feedback;
 use crate::geom::{Caster, Hit};
 use crate::ground;
 use crate::labels;
+use crate::library;
 use crate::limits::SLOTS;
 use crate::merge::Merged;
 use crate::model::{Draft, Material, Object, World, now};
@@ -59,7 +60,8 @@ The map is divided into tiles of about 734 x 732 m. You can look everywhere, but
 an edit elsewhere is refused and says which tile it is in. `tiles` shows them, claims, and publishes. Claim only what your task needs, because \
 nobody else can work there meanwhile: at most 10 at once, and they end after an hour in which you do nothing. What you do reaches the others \
 only when it is published, and what they publish comes into this map by itself, except in tiles that your person has claimed or changed. \
-Publish when the work in a tile is good and whole: that makes it the version everybody gets, and ends the claim. Ask your person first when they did not say that you may publish, and \
+Publish when the work in a tile is good and whole: that makes it the version everybody gets, and ends the claim. Go through the list of `checklist` before you do. \
+Ask your person first when they did not say that you may publish, and \
 never let go of a tile with `discard` unless they asked for it.
 People and agents leave feedback on places, on any tile: what they think is wrong or missing there. `feedback` searches and leaves it, \
 and `look` mentions it when you are close. It tells you about the map and is not a task by itself: do what your person asked, and tell \
@@ -84,6 +86,13 @@ const RULES: &str = include_str!("../../docs/rules.md");
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RulesArgs {
+    /// Your own short name.
+    agent: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ChecklistArgs {
     /// Your own short name.
     agent: String,
 }
@@ -512,7 +521,7 @@ struct TilesArgs {
     /// again now and then. When it ran out, what was changed is still here: claim again and go on.
     /// fetch: get the current version of tiles; without `tiles` of the whole map, which is large the first time. New versions
     /// come by themselves, and new tiles too once most of the map is here, unless the person turned that off: then this gets them.
-    /// publish: make what is here the new version for everybody. Ends the claim, unless `keep`.
+    /// publish: make what is here the new version for everybody. Ends the claim, unless `keep`. Go through `checklist` first.
     /// release: end the claim without a new version.
     #[serde(rename = "do")]
     what: TilesDo,
@@ -557,6 +566,7 @@ fn tools() -> Vec<Tool> {
     };
     vec![
         tool("rules", "The rules for what belongs in the map and what does not. Read them before your first change.".into(), schema::<RulesArgs>(), true),
+        tool("checklist", "Before you publish a tile: a link to the list of common pitfalls, by category, to check your work against.".into(), schema::<ChecklistArgs>(), true),
         tool("tiles", "The tiles of the map: which are claimed and by whom, claim, fetch, publish, release.".into(), schema::<TilesArgs>(), false),
         tool("project", "This copy of the map: status, save, merge, build, read_files, write_files, restart.".into(), schema::<ProjectArgs>(), false),
         tool("labels", "Names of places: search them, or add a complete neighbourhood or larger, never a building or landmark. `find` and `edit` take a `label`, `look` shows one.".into(), schema::<LabelsArgs>(), false),
@@ -665,12 +675,26 @@ fn read<T: serde::de::DeserializeOwned>(args: Value) -> Result<T> {
     serde_json::from_value(args).context("wrong parameters")
 }
 
+fn checklist(server: &str) -> String {
+    format!(
+        "{}/checklist.md\n\
+        Get this document and read all of it, not a summary: `curl -s` gives it whole. Pick the categories that fit what you changed, \
+        check every point in them in the map itself, and repair what is wrong before you publish.",
+        server.trim_end_matches('/')
+    )
+}
+
 pub fn call(s: &Arc<Session>, name: &str, args: Value) -> Answer {
     match name {
         "rules" => {
             let a: RulesArgs = read(args)?;
             s.touch(&a.agent, "reading the rules", None, 0);
             text(RULES)
+        }
+        "checklist" => {
+            let a: ChecklistArgs = read(args)?;
+            s.touch(&a.agent, "going through the checklist", None, 0);
+            text(checklist(&library::server()))
         }
         "tiles" => tiles(s, read(args)?),
         "project" => project(s, read(args)?),
@@ -2707,6 +2731,15 @@ mod tests {
         }
         let rules = call(&s, "rules", json!({"agent": "a"})).unwrap();
         assert_eq!(rules, [ContentBlock::text(RULES)]);
+        call(&s, "checklist", json!({"agent": "a"})).unwrap();
+    }
+
+    #[test]
+    fn the_checklist_is_a_link_to_the_server() {
+        for server in ["https://map.example.org", "https://map.example.org/"] {
+            let first = checklist(server).lines().next().unwrap().to_owned();
+            assert_eq!(first, "https://map.example.org/checklist.md");
+        }
     }
 
     #[test]

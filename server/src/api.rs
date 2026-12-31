@@ -57,6 +57,7 @@ pub fn router(app: App) -> Router {
     let texts = Router::new()
         .nest("/api/v1", api)
         .route("/", get(page::start))
+        .route("/checklist.md", get(page::checklist))
         .route("/{*path}", get(page::file))
         .method_not_allowed_fallback(wrong_method)
         .layer(CompressionLayer::new());

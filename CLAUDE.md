@@ -27,6 +27,8 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
     `near.rs` the one of a world: use `World::around` and `World::along`, never all objects, for what is near a place
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
 - `docs/rules.md` what belongs in the map. It is built into the program: the MCP tool `rules` gives it to agents, so a changed rule reaches them with the next release.
+- `server/checklist.md` common pitfalls to check before publishing a tile. The server gives it at `/checklist.md`, and the MCP tool `checklist` gives agents the link, so a change
+  reaches them with the next update of the server, without a release.
 - From before: `model.rs` world, objects, shapes, changes and undo; `store.rs` project folder on disk; `session.rs` the open project and agents; `mcp.rs` the tools;
   `edit.rs`, `build.rs` (Lua shapes), `sandbox.rs` in which their scripts run, `check.rs`; `assemble.rs` build files (docs/build-file.md); `overlay.rs` borders, names and
   viewpoints drawn into the world; `render/` own wgpu renderer on its own thread; `ui.rs` and `ui/` the window (GPUI): `enter.rs` signing in, `config.rs` the Config page, `download.rs` how far a download of tiles is.
