@@ -1,7 +1,8 @@
 //! For a map in which one model in `base` is the ground of many tiles: one from before they had their own, or one that `store` just divided,
-//! which leaves what is wider than 3 km in `base`. This gives each tile its part.
+//! which leaves what is wider than 3 km in `base`. This gives each tile its part. What stayed in `base`, because somebody had the tile claimed,
+//! they can take out themselves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -80,38 +81,46 @@ impl Work<'_> {
         Ok(got)
     }
 
+    /// Makes these the next versions, all or none.
+    fn send(&self, new: &[(&TileState, Manifest)], keep: bool) -> Result<()> {
+        let (mut files, mut tiles) = (BTreeMap::new(), vec![]);
+        for (before, m) in new {
+            let list = m.store(self.blobs)?;
+            // As the others will read it.
+            tile::read(self.blobs, &list.sha256, before.id)?;
+            let own = m.blobs();
+            tiles.push(NewVersion {
+                tile: before.id,
+                base: before.version,
+                manifest: list.sha256.clone(),
+                blobs: own.iter().map(|b| b.sha256.clone()).collect(),
+            });
+            files.extend(own.into_iter().chain([list]).map(|b| (b.sha256.clone(), b)));
+        }
+        if tiles.is_empty() {
+            return Ok(());
+        }
+        // What is not here is there already.
+        let files: Vec<Blob> = files.into_values().filter(|b| self.blobs.has(b)).collect();
+        self.server.send(&files, self.blobs, &|_, _| ())?;
+        self.server.publish(&Publish { tiles, note: NOTE.into(), keep })?;
+        Ok(())
+    }
+
     /// Publishes what `change` makes of the current version of tiles that were claimed for this. The claims end, also when it fails.
     fn publish(&self, places: &[Place], mut change: impl FnMut(&TileState, &mut Manifest) -> Result<()>) -> Result<()> {
         let mut work = || -> Result<()> {
             let now = self.states()?;
-            let (mut files, mut tiles) = (BTreeMap::new(), vec![]);
+            let mut new = vec![];
             for p in places {
                 let before = now.get(p).with_context(|| format!("{p} is gone"))?;
                 let mut m = self.manifest(before)?;
                 change(before, &mut m)?;
-                let list = m.store(self.blobs)?;
-                if before.manifest.as_ref() == Some(&list) {
-                    continue;
+                if before.manifest.as_ref() != Some(&m.store(self.blobs)?) {
+                    new.push((before, m));
                 }
-                // As the others will read it.
-                tile::read(self.blobs, &list.sha256, *p)?;
-                let own = m.blobs();
-                tiles.push(NewVersion {
-                    tile: *p,
-                    base: before.version,
-                    manifest: list.sha256.clone(),
-                    blobs: own.iter().map(|b| b.sha256.clone()).collect(),
-                });
-                files.extend(own.into_iter().chain([list]).map(|b| (b.sha256.clone(), b)));
             }
-            if tiles.is_empty() {
-                return Ok(());
-            }
-            // What is not here is there already.
-            let files: Vec<Blob> = files.into_values().filter(|b| self.blobs.has(b)).collect();
-            self.server.send(&files, self.blobs, &|_, _| ())?;
-            self.server.publish(&Publish { tiles, note: NOTE.into(), keep: false })?;
-            Ok(())
+            self.send(&new, false)
         };
         let done = work();
         let released = self.server.release(places);
@@ -208,6 +217,66 @@ pub fn hand_out(server: &Server, blobs: &Blobs, dir: &Path, say: &dyn Fn(String)
     Ok(done)
 }
 
+/// Moves the ground of a tile out of `base`, and gives the names of its models. The server refuses a `base` of which anything else changed.
+fn move_ground(base: &mut Manifest, to: &mut Manifest) -> Result<Vec<Arc<str>>> {
+    let own = |name: &Arc<str>| Tile::of_part(name).is_some_and(|t| Place::At(t) == to.tile);
+    let names: Vec<Arc<str>> = base.shapes.keys().filter(|n| own(n)).cloned().collect();
+    for name in &names {
+        let model = base.shapes.remove(name).context("a model is gone")?;
+        let (ground, rest) = std::mem::take(&mut base.objects).into_iter().partition(|o| o.shape.as_ref() == Some(name));
+        base.objects = rest;
+        // It has it already when `hand_out` was broken off.
+        if !to.shapes.contains_key(name) {
+            to.add_materials(model.parts.iter().map(|p| &*p.material), base)?;
+            to.packs.insert(model.blob.clone(), base.packs[&model.blob].clone());
+            to.shapes.insert(name.clone(), model);
+            to.objects.extend::<Vec<_>>(ground);
+        }
+    }
+    let used: BTreeSet<_> = base.shapes.values().map(|m| &m.blob).collect();
+    base.packs.retain(|sha, _| used.contains(sha));
+    Ok(names)
+}
+
+/// Takes the ground of tiles that this person has claimed out of `base`, in one publication of both, so that there is no moment without ground
+/// or with twice the same. Gives the models that this is about; with `dry_run` nothing changes.
+pub fn take_ground(server: &Server, blobs: &Blobs, places: &BTreeSet<Place>, dry_run: bool) -> Result<BTreeMap<Place, Vec<Arc<str>>>> {
+    const TRIES: usize = 5;
+    let work = Work { server, blobs };
+    let me = server.me()?.name;
+    for tried in 1.. {
+        let seen = work.states()?;
+        let state = seen.get(&Place::Base).context("the map has no base yet")?;
+        if let Some(c) = state.claim.as_ref().filter(|c| c.by != me) {
+            bail!("base is claimed by {}; the ground can be taken out of it when that has ended", c.by);
+        }
+        let mut base = work.manifest(state)?;
+        let (mut new, mut taken) = (vec![], BTreeMap::new());
+        for p in places {
+            let before = seen.get(p).filter(|t| t.version > 0).with_context(|| format!("{p} has no version yet; publish it first"))?;
+            let mut m = work.manifest(before)?;
+            let names = move_ground(&mut base, &mut m)?;
+            if !names.is_empty() {
+                taken.insert(*p, names);
+                new.push((before, m));
+            }
+        }
+        if taken.is_empty() && base.shapes.keys().any(|name| Tile::of_part(name).is_none()) {
+            bail!("the ground in base was not divided yet; an admin does that with the command `hand-out-ground`");
+        }
+        if dry_run || taken.is_empty() {
+            return Ok(taken);
+        }
+        new.push((state, base));
+        match work.send(&new, true) {
+            // Somebody else took theirs meanwhile.
+            Err(e) if tried < TRIES && e.downcast_ref::<Refused>().is_some_and(|r| r.0.code == Code::Outdated) => {}
+            done => return done.map(|()| taken),
+        }
+    }
+    unreachable!("the last try returns")
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -219,6 +288,7 @@ mod tests {
     use serde_json::json;
 
     const A: Tile = Tile { x: 16984, y: 10641 };
+    const B: Tile = Tile { x: 16985, y: 10641 };
 
     /// Flat ground of 4 km, not around the middle of the map, as the real one was.
     fn plate(name: &str) -> Shape {
@@ -285,6 +355,25 @@ mod tests {
         let again = cut(&rest, &dir, &blobs).unwrap();
         assert_eq!(again.keys().collect::<Vec<_>>(), [&A]);
         assert!(again[&A][0].1.same_content(&pieces[&A][0].1));
+
+        // Who has the tile claimed takes it out, and what others need stays.
+        rest.add(&pieces[&B], &base, &blobs).unwrap();
+        let before = rest.clone();
+        let (_, mut m) = write(Place::At(A), Draft::default());
+        let names = move_ground(&mut rest, &mut m).unwrap();
+        assert_eq!(names, [pieces[&A][0].1.name.clone()]);
+        let list = m.store(&blobs).unwrap();
+        let mut m = tile::read(&blobs, &list.sha256, Place::At(A)).unwrap();
+        assert!(has(&m, &pieces[&A]));
+        assert_eq!((m.objects.len(), m.materials.len(), m.files.len(), m.packs.len()), (1, 1, 1, 1));
+        assert!(has(&rest, &pieces[&B]) && !has(&rest, &pieces[&A]));
+        assert_eq!((rest.objects.len(), rest.packs.len()), (1, 1));
+        assert_eq!((&rest.materials, &rest.files), (&before.materials, &before.files), "automatic ground needs these");
+        assert!(move_ground(&mut rest, &mut m).unwrap().is_empty());
+        // `hand_out` ended between the tile and `base`: not twice.
+        let mut rest = before;
+        assert_eq!(move_ground(&mut rest, &mut m).unwrap(), names);
+        assert_eq!((m.objects.len(), rest.objects.len()), (1, 1));
 
         let name = format!("{}{A}.dae", ground::FOLDER);
         let (list, _) = write(Place::At(A), placed(&name, Place::At(A)));

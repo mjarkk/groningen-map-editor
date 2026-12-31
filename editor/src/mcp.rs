@@ -507,6 +507,7 @@ enum TilesDo {
     Claim,
     Fetch,
     Publish,
+    TakeGround,
     Release,
 }
 
@@ -522,6 +523,8 @@ struct TilesArgs {
     /// fetch: get the current version of tiles; without `tiles` of the whole map, which is large the first time. New versions
     /// come by themselves, and new tiles too once most of the map is here, unless the person turned that off: then this gets them.
     /// publish: make what is here the new version for everybody. Ends the claim, unless `keep`. Go through `checklist` first.
+    /// take_ground: when the ground of a tile that you claimed is still a model in `base`, move it into the tile, in a new version of both. The
+    /// claim stays, and the ground is then yours to change. Publish your own changes first.
     /// release: end the claim without a new version.
     #[serde(rename = "do")]
     what: TilesDo,
@@ -539,6 +542,9 @@ struct TilesArgs {
     /// For publish: go on working in these tiles.
     #[serde(default)]
     keep: bool,
+    /// For take_ground: only tell what would move.
+    #[serde(default)]
+    dry_run: bool,
     /// For release: also when there are changes that were not published; these are lost for good. Only when the person asks for it.
     #[serde(default)]
     discard: bool,
@@ -802,6 +808,7 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         TilesDo::Claim => "claiming tiles",
         TilesDo::Fetch => "fetching tiles",
         TilesDo::Publish => "publishing tiles",
+        TilesDo::TakeGround => "taking ground out of base",
         TilesDo::Release => "letting tiles go",
     };
     s.touch(&a.agent, doing, None, 0);
@@ -858,6 +865,15 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
                 said += &format!("; nothing had changed in {}", online::names(&done.unchanged));
             }
             Some(said)
+        }
+        TilesDo::TakeGround => {
+            let taken = s.take_ground(named()?, a.dry_run)?;
+            let said = list.iter().map(|p| match taken.get(p).map(|models| models.join(", ")) {
+                Some(models) if a.dry_run => format!("the ground of {p} still lies in base: {models}. Without `dry_run` this moves it into the tile"),
+                Some(models) => format!("moved from base into {p}: {models}"),
+                None => format!("no ground of {p} lies in base"),
+            });
+            Some(said.collect::<Vec<_>>().join("\n"))
         }
         TilesDo::Release => {
             s.release(named()?, a.discard)?;

@@ -15,6 +15,7 @@ use shared::grid::Place;
 
 use crate::claims::SERVER;
 use crate::ground;
+use crate::hand_out;
 use crate::model::{World, now};
 use crate::online::names;
 use crate::remote::{Access, Server};
@@ -419,14 +420,7 @@ impl Checkout {
         hands: &Hands,
     ) -> Result<Outcome> {
         self.look(hands.world)?;
-        let claimed = self.claimed();
-        let others: Vec<String> = places.difference(&claimed).map(Place::to_string).collect();
-        if !others.is_empty() {
-            bail!(
-                "tile {} is not claimed by you, or is not here in the current version",
-                others.join(", ")
-            );
-        }
+        self.not_closed(places)?;
         // Closed from here on, so that nothing changes that would not be in the new version.
         let (frozen, touched) = {
             let mut world = hands.world.write();
@@ -449,6 +443,47 @@ impl Checkout {
         (hands.save)()?;
         self.look(hands.world)?;
         Ok(done)
+    }
+
+    fn not_closed(&self, places: &BTreeSet<Place>) -> Result<()> {
+        let claimed = self.claimed();
+        let others: Vec<String> = places.difference(&claimed).map(Place::to_string).collect();
+        if !others.is_empty() {
+            bail!(
+                "tile {} is not claimed by you, or is not here in the current version",
+                others.join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    /// Takes the ground of these tiles out of `base`, see [`hand_out::take_ground`], and gets the new versions. The claims stay.
+    pub fn take_ground(&mut self, places: &BTreeSet<Place>, dry_run: bool, hands: &Hands) -> Result<BTreeMap<Place, Vec<Arc<str>>>> {
+        self.look(hands.world)?;
+        self.not_closed(places)?;
+        let both: BTreeSet<Place> = places.iter().copied().chain([Place::Base]).collect();
+        {
+            let mut world = hands.world.write();
+            let changed: Vec<Place> = world.touched.intersection(&both).copied().collect();
+            if !changed.is_empty() {
+                bail!("tile {} has changes that were not published. Publish them with `keep`, then take the ground", names(&changed));
+            }
+            // Closed until the new version is here: what changes meanwhile could not be published any more.
+            if let Some(open) = world.open.as_mut().filter(|_| !dry_run) {
+                open.retain(|p| !both.contains(p));
+            }
+        }
+        let taken = hand_out::take_ground(&self.server, &self.blobs, places, dry_run);
+        if dry_run {
+            return taken;
+        }
+        // Also after an error: the answer may have been lost.
+        let here = self.look(hands.world).and_then(|()| self.fetch(&both, hands));
+        if here.is_err() {
+            hands.world.write().open = Some(self.claimed());
+        }
+        let taken = taken?;
+        here.map(|_| taken)
     }
 
     fn send(

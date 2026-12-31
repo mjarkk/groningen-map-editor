@@ -31,9 +31,14 @@ the map, and goes when the person claims the tile there. For the others it stays
 - When a claim ran out, the work stays in the copy of the map of that person. They can claim the tile again and go on, unless somebody else published it meanwhile.
 - A publication names the version it was made from (`base`). When that is not the current one, it is refused: nobody overwrites what they have not seen.
 - Several tiles in one publication change together or not at all.
+- **Ground that is still in `base`** (models named after a tile, `<name>.16984-10641.dae`) can be taken out by who has that tile claimed, without being an admin and without a
+  claim on `base`: they publish `base` together with the tile. The server reads the lists and refuses it with 403 unless `base` loses exactly the models named after
+  the tiles in this publication, their objects and the packs that nothing in it uses any more, and each of these tiles has them now. While somebody has `base` claimed
+  this is refused with 409.
 - The editor gets new versions by itself, also while it runs: when `changed` of `/presence` is another number it asks for `/tiles`. Not of tiles that this person has claimed or
   changed. Tiles that were never on that computer come too once at least half of those with a version are there; before that, the large first download waits until it is asked for.
-- All versions are kept. Restoring makes a new version that points to old content.
+- All versions are kept. Restoring makes a new version that points to old content. A tile that goes back to a version from before its ground was taken out
+  of `base`, by `hand-out-ground` or by who had it claimed, has no ground: `base` does not get it back.
 - A tile without a version has version 0 and no manifest: nothing was made there yet. Which tiles may be claimed is fixed in `shared/src/province.rs`: all that the province of
   Groningen touches, and those that have a version.
 

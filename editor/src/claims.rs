@@ -181,6 +181,10 @@ impl World {
         }
         let closed: BTreeSet<Place> = places.difference(open).copied().collect();
         if !closed.is_empty() {
+            let shapes = touch.objects.iter().filter_map(|(id, _)| self.objects.get(id).filter(|o| place_of(o) == Place::Base)?.shape.as_ref());
+            if let Some(tile) = shapes.filter_map(|s| Tile::of_part(s)).find(|t| open.contains(&Place::At(*t))) {
+                bail!("the ground of {tile} still lies in base. Move it into the tile first: the tool `tiles` with `do: \"take_ground\"`");
+            }
             let (tile, it) = if closed.len() == 1 {
                 ("tile", "it")
             } else {
@@ -361,6 +365,16 @@ mod tests {
         let good = moved(&w, 1, 3.0);
         w.change("me", "", good).unwrap();
         assert_eq!(w.touched, [Place::At(A)].into());
+    }
+
+    #[test]
+    fn ground_that_is_still_in_base_is_taken_out_first() {
+        let mut w = world();
+        let part = |t: Tile| Object { tile: Some(Place::Base), shape: Some(t.name_in("ground.dae").into()), ..lamp(0.0) };
+        w.commit(SERVER, "", objects(vec![(7, Some(part(A))), (8, Some(part(B)))]));
+        let said = |w: &mut World, id| w.change("me", "", objects(vec![(id, None)])).err().unwrap().to_string();
+        assert!(said(&mut w, 7).contains("take_ground"));
+        assert!(!said(&mut w, 8).contains("take_ground"), "that tile is of somebody else");
     }
 
     #[test]

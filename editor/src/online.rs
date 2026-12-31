@@ -493,6 +493,15 @@ impl Session {
         Ok(done)
     }
 
+    /// Gives the models of each tile that had any.
+    pub fn take_ground(&self, tiles: &[Place], dry_run: bool) -> Result<BTreeMap<Place, Vec<Arc<str>>>> {
+        let taken = self.with_tiles(|c, hands| c.take_ground(&tiles.iter().copied().collect(), dry_run, hands))?;
+        if !dry_run && !taken.is_empty() {
+            self.say(format!("Took the ground of {} out of base", names(&taken.keys().copied().collect::<Vec<_>>())));
+        }
+        Ok(taken)
+    }
+
     pub fn release(&self, tiles: &[Place], discard: bool) -> Result<()> {
         self.with_tiles(|c, hands| c.release(&tiles.iter().copied().collect(), discard, hands))?;
         self.say(format!("Let go of {}", names(tiles)));

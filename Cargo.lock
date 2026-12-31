@@ -6061,6 +6061,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tower-http",
+ "zstd 0.13.6",
 ]
 
 [[package]]

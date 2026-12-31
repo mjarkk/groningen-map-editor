@@ -471,14 +471,6 @@ fn mesh_of(s: &Shape) -> Mesh {
     mesh
 }
 
-/// `a/b.dae` -> `a/b.16984-10641.dae`
-fn name_in(tile: Tile, name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, end)) if !end.contains('/') => format!("{stem}.{tile}.{end}"),
-        _ => format!("{name}.{tile}"),
-    }
-}
-
 /// Fields that a second piece of an object must not share with the first.
 fn without_identity(extra: &str) -> String {
     let mut fields: serde_json::Map<String, Value> =
@@ -557,7 +549,7 @@ pub(crate) fn cut_model(o: &Object, s: &Shape, buildings: &Buildings) -> Vec<(Ob
             let corners = mesh.triangles.values().flatten().flatten();
             let (a, b) = bounds(corners.map(|v| Vec3::from(v.pos)));
             resize_levels(mesh, (b - a).length() / 2.0, before);
-            name = name_in(*tile, &name).into();
+            name = tile.name_in(&name).into();
         }
         if mesh.triangles.is_empty() {
             continue;

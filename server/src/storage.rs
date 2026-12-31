@@ -83,6 +83,15 @@ impl Storage {
         }
     }
 
+    pub async fn read(&self, sha: &Sha, now: u64) -> Result<Vec<u8>, String> {
+        match self {
+            Self::R2(s3) => s3.read(sha, now).await,
+            Self::Folder(folder) => tokio::fs::read(folder.path(sha))
+                .await
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     pub async fn delete(&self, sha: &Sha, now: u64) -> Result<(), String> {
         match self {
             Self::R2(s3) => s3.delete(sha, now).await,
@@ -228,6 +237,14 @@ impl S3 {
             hasher.update(&piece);
         }
         Ok(Sha::of_digest(&hasher.finalize().into()) == *sha)
+    }
+
+    async fn read(&self, sha: &Sha, now: u64) -> Result<Vec<u8>, String> {
+        let answer = self.send(Method::GET, sha, &[], now).await?;
+        let bytes = fine(answer, "GET", sha)?.bytes().await;
+        bytes
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("GET of {sha}: {}", e.without_url()))
     }
 
     async fn delete(&self, sha: &Sha, now: u64) -> Result<(), String> {
