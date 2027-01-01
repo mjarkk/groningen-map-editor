@@ -166,8 +166,9 @@ n_night = sum(o.get("nightLight") == "1" and o.get("isEnabled") is False for o i
 for o in objs:
     if o["class"] == "DecalRoad" and (o["lanesLeft"] + o["lanesRight"] < 1 or o.get("autoLanes", True)):
         err(f"{o['name']}: lanes would be ignored (autoLanes)")
-    if o["class"] == "SpotLight" and o.get("nightLight") != "1":
-        err(f"{o['name']}: a light that also burns by day")
+    # `on: always` in the map becomes isEnabled without nightLight (names.rs): meant to burn by day, such as in a foyer
+    if o["class"] == "SpotLight" and o.get("nightLight") != "1" and o.get("isEnabled") is not True:
+        err(f"{o['name']}: a light that is neither for the night nor always on")
 spots = json.load(open(f"{ROOT}/city.sites.json"))["parkingSpots"] if os.path.exists(f"{ROOT}/city.sites.json") else []
 if len({s_["name"] for s_ in spots}) != len(spots):
     err("city.sites.json: duplicate parking spot names")
