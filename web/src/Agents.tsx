@@ -2,7 +2,7 @@
 
 import type { AgentAt, PersonAt, TileId, Totals } from './api'
 import { colourOf } from './colours'
-import { BASE, type Size, type Spot, type View, count, idOf, spotOf, timeLeft, wedge } from './logic'
+import { type Size, type Spot, type View, count, idOf, shortOf, spotOf, timeLeft, wedge } from './logic'
 import { metresOf, squareAt } from './place'
 
 /** Pixels: a shorter look would not show its direction. */
@@ -95,7 +95,7 @@ export function AgentLine({ agent, totals, onShow }: LineProps) {
       <button type="button" className="link" onClick={() => onShow(agent)}>
         <bdi>{agent.name || 'agent'}</bdi>
       </button>{' '}
-      in {tileOf(agent) ?? 'no tile'}
+      in {shortOf(tileOf(agent) ?? 'no tile')}
       {agent.idle >= IDLE && `, idle for ${timeLeft(agent.idle)}`}
       {totals && `, ${count(totals.looks, 'look')} and ${count(totals.edits, 'edit')} in total`}
       {agent.doing && <bdi className="note">{agent.doing}</bdi>}
@@ -140,7 +140,7 @@ export function Everybody({ people, claims, me, onChoose, onShow }: ListProps) {
                     <span key={id}>
                       {i > 0 && ', '}
                       <button type="button" className="link" onClick={() => onChoose(id)}>
-                        {id === BASE ? 'base' : id}
+                        {shortOf(id)}
                       </button>
                     </span>
                   ))}

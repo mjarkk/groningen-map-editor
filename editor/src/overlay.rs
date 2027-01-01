@@ -331,11 +331,15 @@ pub fn tile_names(
             return vec![];
         };
         let color = t.claim.as_ref().map_or(FREE, |c| color_of(&c.by));
-        let text = format!("{tile} · {}", status(all, t, coming.contains(&place)).join(" · "));
+        let said = status(all, t, coming.contains(&place)).join(" · ");
+        // The id only where it does not push the status out.
+        let full = Some(format!("{} · {said}", place.full())).filter(|t| long(t) < TILE_NAME);
+        let text = full.unwrap_or_else(|| format!("{} · {said}", place.short()));
         return vec![(text, color, 8.0, 8.0)];
     }
     let named = all.tiles.iter().filter_map(|(p, t)| {
         let tile = p.tile()?;
+        let name = tile.short();
         let [_, se, _, nw] = tile.outline();
         let on = |p: [f64; 2]| camera.project(Vec3::new(p[0] as f32, p[1] as f32, 0.0), width, height);
         let ((left, top, _), (right, bottom, _)) = (on(nw)?, on(se)?);
@@ -347,19 +351,19 @@ pub fn tile_names(
         }
         let by = t.claim.as_ref().map(|c| c.by.as_str());
         let mut texts = match by {
-            Some(by) => vec![format!("{tile} · {by}"), by.to_owned()],
-            None => vec![tile.to_string()],
+            Some(by) => vec![format!("{name} · {by}"), by.to_owned()],
+            None => vec![name.clone()],
         };
         if t.lock.is_some() {
-            texts.insert(0, format!("{tile} · locked"));
+            texts.insert(0, format!("{name} · locked"));
         }
         if coming.contains(p) {
-            texts.insert(0, format!("{tile} · downloading"));
+            texts.insert(0, format!("{name} · downloading"));
         }
         // That a tile is free shows by its border: the word on every one of them would be too much.
         let said = status(all, t, coming.contains(p));
         if said != ["free"] {
-            texts.insert(0, format!("{tile} · {}", said.join(" · ")));
+            texts.insert(0, format!("{name} · {}", said.join(" · ")));
         }
         let text = texts.into_iter().find(|t| long(t) < room.min(TILE_NAME))?;
         Some((text, by.map_or(FREE, color_of), left, top))
@@ -581,20 +585,21 @@ mod tests {
         let texts = |camera: &Camera| -> Vec<String> {
             tile_names(&all, &[], camera, (1600.0, 900.0)).into_iter().map(|n| n.0).collect()
         };
+        let full = |t| shared::grid::Place::At(t).full();
         let inside = |t| texts(&Camera { eye: middle(t), at: middle(t) + Vec3::Y, fov: 60.0, flat: None });
-        assert_eq!(inside(mine), [format!("{mine} · claimed by you · changed here, not published")]);
-        assert_eq!(inside(theirs), [format!("{theirs} · claimed by sam · older version here")]);
-        assert_eq!(inside(free), [format!("{free} · free")]);
-        assert_eq!(inside(locked), [format!("{locked} · locked until the server converted it")]);
+        assert_eq!(inside(mine), [format!("{} · claimed by you · changed here, not published", mine.short())], "no room for the id");
+        assert_eq!(inside(theirs), [format!("{} · claimed by sam · older version here", full(theirs))]);
+        assert_eq!(inside(free), [format!("{} · free", full(free))]);
+        assert_eq!(inside(locked), [format!("{} · locked until the server converted it", locked.short())]);
         assert!(inside(Tile::at([9000.0, 9000.0])).is_empty(), "nothing is known about it");
 
         let above = |t, high| {
             let m = middle(t);
             texts(&Camera::above(m.x, m.y, 0.0, high))
         };
-        assert_eq!(above(theirs, 400.0), [format!("{theirs} · claimed by sam · older version here")]);
-        assert_eq!(above(free, 400.0), [free.to_string()], "no word about what is nothing special");
-        assert!(above(locked, 2500.0).contains(&format!("{locked} · locked")));
-        assert!(above(theirs, 6000.0).contains(&"sam".to_owned()), "far away only who claimed it");
+        assert_eq!(above(theirs, 400.0), [format!("{} · claimed by sam · older version here", theirs.short())]);
+        assert_eq!(above(free, 400.0), [free.short()], "no word about what is nothing special");
+        assert!(above(locked, 2500.0).contains(&format!("{} · locked", locked.short())));
+        assert!(above(theirs, 8000.0).contains(&"sam".to_owned()), "far away only who claimed it");
     }
 }

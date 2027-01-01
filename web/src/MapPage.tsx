@@ -5,7 +5,7 @@ import { colourOf } from './colours'
 import { moment } from './dates'
 import { Confirm, type Question } from './Dialog'
 import { History } from './History'
-import { BASE, type View, count, kindOf, squareOf, timeLeft } from './logic'
+import { BASE, type View, count, kindOf, shortOf, squareOf, timeLeft } from './logic'
 import { squareAt } from './place'
 import { Sign, TileMap } from './TileMap'
 import { useAction } from './useAction'
@@ -48,26 +48,26 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
 
   const askToEnd = (id: TileId, by: string) =>
     setQuestion({
-      title: `End the claim of ${by} on ${id}?`,
+      title: `End the claim of ${by} on ${shortOf(id)}?`,
       text: `Agents of ${by} can then no longer publish their work on it, unless they claim it again. Ask ${by} first.`,
       yes: 'End claim',
       run: () =>
         void act(async () => {
           await call('POST', '/claims/release', { tiles: [id] })
           await refresh()
-          return `Ended the claim of ${by} on ${id}.`
+          return `Ended the claim of ${by} on ${shortOf(id)}.`
         }),
     })
   const askToRestore = (tile: TileState, { version }: Version) =>
     setQuestion({
       title: `Go back to version ${version}?`,
-      text: `${tile.id} then gets version ${tile.version + 1}, with the content of version ${version}. Nothing is lost.`,
+      text: `${shortOf(tile.id)} then gets version ${tile.version + 1}, with the content of version ${version}. Nothing is lost.`,
       yes: 'Restore',
       run: () =>
         void act(async () => {
           await call('POST', '/restore', { tile: tile.id, version })
           await refresh()
-          return `${tile.id} is back to version ${version}.`
+          return `${shortOf(tile.id)} is back to version ${version}.`
         }),
     })
 
@@ -106,7 +106,10 @@ export function MapPage({ call, me, tiles, byId, people, refresh }: Props) {
         ) : (
           <section>
             <div className="title">
-              <h2>{chosen === BASE ? 'Base' : chosen}</h2>
+              <h2>
+                {chosen === BASE ? 'Base' : shortOf(chosen)}{' '}
+                {shortOf(chosen) !== chosen && <small>{chosen}</small>}
+              </h2>
               <button type="button" className="quiet" onClick={() => setChosen(null)}>
                 Close
               </button>

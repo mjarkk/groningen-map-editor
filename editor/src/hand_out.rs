@@ -261,7 +261,7 @@ pub fn take_ground(server: &Server, blobs: &Blobs, places: &BTreeSet<Place>, dry
         let mut base = work.manifest(state)?;
         let (mut new, mut taken) = (vec![], BTreeMap::new());
         for p in places {
-            let before = seen.get(p).filter(|t| t.version > 0).with_context(|| format!("{p} has no version yet; publish it first"))?;
+            let before = seen.get(p).filter(|t| t.version > 0).with_context(|| format!("{} has no version yet; publish it first", p.full()))?;
             let mut m = work.manifest(before)?;
             let names = move_ground(&mut base, &mut m)?;
             if !names.is_empty() {

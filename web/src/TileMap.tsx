@@ -25,6 +25,7 @@ import {
   pan,
   pictures,
   rowsOf,
+  shortOf,
   show,
   squareOf,
   timeLeft,
@@ -307,8 +308,8 @@ const Square = memo(function Square(props: SquareProps) {
       data-id={id}
       tabIndex={reachable ? 0 : -1}
       aria-selected={chosen}
-      aria-label={`${id}: ${words}`}
-      title={`${id}: ${words}`}
+      aria-label={`${shortOf(id)}: ${words}`}
+      title={`${shortOf(id)}: ${words}`}
       style={{
         ...(by && colourOf(by)),
         left: `calc(var(--side) * ${column})`,

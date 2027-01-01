@@ -292,7 +292,7 @@ impl Editor {
                 let resolve = act("resolve-feedback", "Resolve", |s, id| s.resolve_feedback(id, true, None), cx).primary();
                 let delete = mine.then(|| act("delete-feedback", "Delete", Session::delete_feedback, cx).danger());
                 card.w(px(360.))
-                    .child(small(format!("#{id} · {} · {} · tile {}", f.by, ago(f.made), feedback::tile_of(f))))
+                    .child(small(format!("#{id} · {} · {} · tile {}", f.by, ago(f.made), feedback::tile_of(f).short())))
                     .child(div().text_sm().children(f.text.lines().map(|l| div().min_h(px(8.)).child(l.to_owned()))))
                     .child(h_flex().justify_end().gap_2().children(delete).child(close("close-feedback", "Close", cx)).child(resolve))
             }

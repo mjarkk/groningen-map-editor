@@ -9,7 +9,9 @@ The map is divided into tiles. People claim tiles, change them on their own comp
 
 ## Tiles
 
-A tile is one square of the web map grid ("slippy map") at zoom 15, about 734 x 732 m here. Its id is `<x>-<y>`, such as `16984-10641`; y goes south. The local frame of
+A tile is one square of the web map grid ("slippy map") at zoom 15, about 734 x 732 m here. Its id is `<x>-<y>`, such as `16984-10641`; y goes south. People and agents
+may also say `MM61`, its **short name**: two letters for the column, `AA` at x = 16660 and on to the east, and the row, y - 10580. That covers all of the Netherlands; a tile
+outside has only its id. The API and all files have ids only: editor and page translate (`Tile::short` in `shared/src/grid.rs`, `shortOf` in `web/src/logic.ts`). The local frame of
 the map is RD New (EPSG:28992) minus [235940, 581920], x east, y north, metres; `shared/src/grid.rs` has the formula. The outline of a tile is the straight line between its four corners in that frame, each
 rounded to a millimetre, so that neighbours share their edge exactly.
 

@@ -1209,9 +1209,9 @@ impl Editor {
                                 Some(p) => d.child(img(p).size_full().object_fit(ObjectFit::Cover)),
                                 None => d.child(match a.focus.filter(|_| a.looks == 0 || a.owner.is_some()) {
                                     Some(f) if tiles_here.here(f).is_none() => {
-                                        format!("Tile {} is not on this computer yet", Tile::at([f.x.into(), f.y.into()]))
+                                        format!("Tile {} is not on this computer yet", Tile::at([f.x.into(), f.y.into()]).short())
                                     }
-                                    Some(f) => format!("At work in tile {}", Tile::at([f.x.into(), f.y.into()])),
+                                    Some(f) => format!("At work in tile {}", Tile::at([f.x.into(), f.y.into()]).short()),
                                     None => "Has not looked at the map yet".to_owned(),
                                 }),
                             }),

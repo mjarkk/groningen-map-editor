@@ -503,7 +503,7 @@ impl Session {
 
     pub fn publish(&self, tiles: &[Place], note: &str, keep: bool) -> Result<Outcome> {
         let done = self.with_tiles(|c, hands| c.publish(&tiles.iter().copied().collect(), note, keep, hands))?;
-        let new: Vec<String> = done.done.iter().map(|(p, v)| format!("{p} version {v}")).collect();
+        let new: Vec<String> = done.done.iter().map(|(p, v)| format!("{} version {v}", p.short())).collect();
         self.say(match new.is_empty() {
             true => "Nothing was changed there, so there is no new version".to_owned(),
             false => format!("Published {}", new.join(", ")),
@@ -527,8 +527,9 @@ impl Session {
     }
 }
 
+/// For people: `MM61, MN61`.
 pub fn names(tiles: &[Place]) -> String {
-    let names: Vec<String> = tiles.iter().map(Place::to_string).collect();
+    let names: Vec<String> = tiles.iter().map(|p| p.short()).collect();
     names.join(", ")
 }
 

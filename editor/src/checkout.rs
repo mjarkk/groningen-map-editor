@@ -269,12 +269,12 @@ impl Checkout {
     fn not_locked(&self, places: &BTreeSet<Place>, world: &RwLock<World>) -> Result<()> {
         if self.list.protocol < PROTOCOL {
             // Also a tile that has nothing yet, which the server does not name.
-            let place = places.first().map_or_else(String::new, Place::to_string);
+            let place = places.first().map_or_else(String::new, |p| p.full());
             bail!("tile {place} {}", Lock::OldServer);
         }
         let world = world.read();
         match places.iter().find_map(|p| Some((p, world.locks.get(p)?))) {
-            Some((place, lock)) => bail!("tile {place} {lock}"),
+            Some((place, lock)) => bail!("tile {} {lock}", place.full()),
             None => Ok(()),
         }
     }
@@ -414,7 +414,7 @@ impl Checkout {
             let mut world = hands.world.write();
             // Somebody may have worked on while the files came in.
             if let Some(t) = states.iter().find(|t| world.touched.contains(&t.id)) {
-                bail!("tile {} was changed here meanwhile", t.id);
+                bail!("tile {} was changed here meanwhile", t.id.full());
             }
             let same = world.rev == frozen.rev;
             if !same && tries < 3 {
@@ -521,7 +521,7 @@ impl Checkout {
 
     fn not_closed(&self, places: &BTreeSet<Place>) -> Result<()> {
         let claimed = self.claimed();
-        let others: Vec<String> = places.difference(&claimed).map(Place::to_string).collect();
+        let others: Vec<String> = places.difference(&claimed).map(|p| p.full()).collect();
         if !others.is_empty() {
             bail!(
                 "tile {} is not claimed by you, or is not here in the current version",
@@ -573,7 +573,7 @@ impl Checkout {
         let (mut new, mut files, mut outcome) = (vec![], BTreeMap::new(), Outcome::default());
         let mut knowns: BTreeMap<Place, (Known, Sha)> = BTreeMap::new();
         for place in places {
-            (hands.say)(format!("Packing tile {place}"));
+            (hands.say)(format!("Packing tile {}", place.short()));
             let before = self.known(*place);
             let before: Vec<&Known> = before.iter().collect();
             let (list, manifest) = tile::write(world, *place, &pictures, &before, &self.blobs)?;

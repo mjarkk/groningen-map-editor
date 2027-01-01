@@ -70,7 +70,7 @@ struct Touch<'a> {
 
 fn list(places: &BTreeSet<Place>) -> String {
     const MOST: usize = 6;
-    let mut names: Vec<String> = places.iter().take(MOST).map(Place::to_string).collect();
+    let mut names: Vec<String> = places.iter().take(MOST).map(|p| p.full()).collect();
     if places.len() > MOST {
         names.push(format!("{} more", places.len() - MOST));
     }
@@ -218,12 +218,12 @@ impl World {
             bail!("{name} is automatic ground, which only lies in empty tiles. Make ground of your own with the tool `shape`");
         }
         if let Some((place, lock)) = closed.iter().find_map(|p| Some((p, self.locks.get(p)?))) {
-            bail!("tile {place} {lock}");
+            bail!("tile {} {lock}", place.full());
         }
         if !closed.is_empty() {
             let shapes = touch.objects.iter().filter_map(|(id, _)| self.objects.get(id).filter(|o| place_of(o) == Place::Base)?.shape.as_ref());
             if let Some(tile) = shapes.filter_map(|s| Tile::of_part(s)).find(|t| open.contains(&Place::At(*t))) {
-                bail!("the ground of {tile} still lies in base. Move it into the tile first: the tool `tiles` with `do: \"take_ground\"`");
+                bail!("the ground of {} still lies in base. Move it into the tile first: the tool `tiles` with `do: \"take_ground\"`", tile.short());
             }
             let (tile, it) = if closed.len() == 1 {
                 ("tile", "it")

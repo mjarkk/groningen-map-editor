@@ -8,6 +8,7 @@ import {
   pan,
   pictures,
   rowsOf,
+  shortOf,
   show,
   spotOf,
   timeLeft,
@@ -49,6 +50,20 @@ about('the state of a tile', () => {
       'claimed by you, less than a minute left, version 3, waits for its conversion',
     )
   })
+})
+
+test('short names are those of the editor', () => {
+  // The same as in `shared/src/grid.rs`.
+  const cases = [
+    ['16984-10641', 'MM61'],
+    ['16981-10637', 'MJ57'],
+    ['16660-10581', 'AA1'],
+    ['17335-11579', 'ZZ999'],
+  ] as const
+  for (const [id, short] of cases) expect(shortOf(id)).toBe(short)
+  for (const id of ['base', '16659-10641', '17336-10641', '16984-10580', '16984-11580']) {
+    expect(shortOf(id)).toBe(id)
+  }
 })
 
 test('time left is rounded down to one unit', () => {

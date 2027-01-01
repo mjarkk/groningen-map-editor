@@ -44,6 +44,8 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 - `check_object` and `check_material` in `shared/src/tile.rs` say what may be in a tile at all: only the kinds and fields listed there, so nothing that any program would run. They are
   checked on every edit, before publishing and on reading. What comes in the format of before is also checked before its translation.
 - A new field or kind goes in that list, in docs/server.md, and in a new `FORMAT` when an editor of before would lose it or refuse it.
+- Tiles have a short name for people (`MM61`) beside their id. Show it with `Place::short` or `Place::full` and read what was typed with `Place::typed`; files, the API and `parse`
+  have ids only.
 - Every tile has its own ground; `base` has none. Models in `art/automatic_ground/` are the program's own: people cannot place them, and a tile that has one is refused.
 - Labels are made and changed through the MCP tool `labels` only: the window just shows them.
 - Claiming happens through the MCP tool `tiles` only: no button for it in the window or on the page. At most 16 tiles, one hour without work; the server decides both.

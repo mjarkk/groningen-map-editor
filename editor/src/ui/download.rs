@@ -18,7 +18,7 @@ use crate::online::names;
 
 fn title(d: &Download) -> String {
     let what = match &d.tiles[..] {
-        [one] => format!("tile {one}"),
+        [one] => format!("tile {}", one.short()),
         all => format!("{} tiles", all.len()),
     };
     match d.stage {
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!((percent(&some), amount(&some).unwrap().as_str()), (Some(41), "118 of 286 MB"));
         let whole = download(80, getting(700 * MB, 1946 * MB));
         assert_eq!(amount(&whole).unwrap(), "0.7 of 1.9 GB");
-        assert_eq!(title(&download(1, Stage::Asking)), "Getting tile 16981-10641");
+        assert_eq!(title(&download(1, Stage::Asking)), "Getting tile MJ61");
         let adding = download(2, Stage::Adding);
         assert_eq!((title(&adding).as_str(), percent(&adding)), ("Putting 2 tiles in the map", None));
         assert_eq!(percent(&download(1, getting(0, 0))), None);

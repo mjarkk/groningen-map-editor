@@ -10,6 +10,11 @@ pub const ZOOM: u32 = 15;
 pub const CRS: &str = "EPSG:28992";
 pub const ORIGIN: [f64; 2] = [235_940.0, 581_920.0];
 
+/// The tile `AA0` of the short names, of which there is none: rows count from 1. West and north of all of the Netherlands, and such that the
+/// city of Groningen has `M` and two digits. People write these names down: never change it.
+const SHORT: Tile = Tile { x: 16660, y: 10580 };
+const LETTERS: u32 = 26;
+
 /// A square of the grid. `y` goes south.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tile {
@@ -144,6 +149,31 @@ impl Tile {
         ends.find_map(|end| end.parse::<Place>().ok()?.tile())
     }
 
+    /// What people call it: `MM61`. Two letters for the column, to the east, and the row, to the south. All of the Netherlands has such
+    /// names; elsewhere it is the id. For reading and typing only: files and messages to the server have the id.
+    pub fn short(self) -> String {
+        let (x, y) = (self.x.wrapping_sub(SHORT.x), self.y.wrapping_sub(SHORT.y));
+        if x >= LETTERS * LETTERS || !(1..1000).contains(&y) {
+            return self.to_string();
+        }
+        let letter = |n: u32| char::from(b'A' + n as u8);
+        format!("{}{}{y}", letter(x / LETTERS), letter(x % LETTERS))
+    }
+
+    /// The tile with a short name, in capitals or not.
+    fn of_short(name: &str) -> Option<Self> {
+        let (letters, row) = name.split_at_checked(2)?;
+        let column = letters.bytes().try_fold(0, |n, b| {
+            let b = b.to_ascii_uppercase();
+            b.is_ascii_uppercase().then(|| n * LETTERS + u32::from(b - b'A'))
+        })?;
+        let tile = Self {
+            x: SHORT.x + column,
+            y: SHORT.y + row.parse::<u32>().ok().filter(|n| *n < 1000)?,
+        };
+        tile.short().eq_ignore_ascii_case(name).then_some(tile)
+    }
+
     pub fn neighbours(self) -> impl Iterator<Item = Self> {
         let around = (-1i64..=1).flat_map(|dx| (-1i64..=1).map(move |dy| (dx, dy)));
         around.filter(|d| *d != (0, 0)).filter_map(move |(dx, dy)| {
@@ -166,6 +196,25 @@ impl Place {
             Self::Base => None,
             Self::At(t) => Some(t),
         }
+    }
+
+    /// See [`Tile::short`].
+    pub fn short(self) -> String {
+        self.tile().map_or_else(|| self.to_string(), Tile::short)
+    }
+
+    /// Both names: `MM61 (16984-10641)`.
+    pub fn full(self) -> String {
+        let (short, id) = (self.short(), self.to_string());
+        if short == id { id } else { format!("{short} ({id})") }
+    }
+
+    /// What a person or an agent typed: an id or a short name. What is stored or sent has ids only, and is read with `parse`.
+    pub fn typed(name: &str) -> Result<Self, String> {
+        let short = || Tile::of_short(name).map(Self::At);
+        name.parse().or_else(|_| {
+            short().ok_or_else(|| format!("{name:?} is not a tile; one looks like MM61 or 16984-10641"))
+        })
     }
 }
 
@@ -259,6 +308,44 @@ mod tests {
     fn a_far_away_point_ends_too() {
         Tile::at([1e9, -1e9]);
         Tile::at([f64::NAN, 0.0]);
+    }
+
+    #[test]
+    fn short_names_read_back_and_are_never_an_id() {
+        // The same as in `web/src/logic.test.ts`.
+        for (id, short) in [
+            ("16984-10641", "MM61"),
+            ("16981-10637", "MJ57"),
+            ("16660-10581", "AA1"),
+            ("17335-11579", "ZZ999"),
+        ] {
+            let place: Place = id.parse().unwrap();
+            assert_eq!(place.short(), short);
+            assert_eq!(place.full(), format!("{short} ({id})"));
+            for typed in [id, short, &short.to_lowercase()] {
+                assert_eq!(Place::typed(typed), Ok(place));
+            }
+            assert!(short.parse::<Place>().is_err(), "only ids are stored");
+        }
+        for outside in ["base", "16659-10641", "17336-10641", "16984-10580", "16984-11580", "0-0"] {
+            let place: Place = outside.parse().unwrap();
+            assert_eq!((place.short(), place.full()), (outside.into(), outside.into()));
+            assert_eq!(Place::typed(outside), Ok(place));
+        }
+        for wrong in ["", "M", "MM", "M61", "MM0", "MM061", "MM+61", "MM1000", "MM99999999999", "MMM61", "61MM", "é61", "MM61 "] {
+            assert!(Place::typed(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn all_of_the_netherlands_has_short_names() {
+        // Corners of a rectangle around its land and the Wadden Sea, as latitude and longitude.
+        for (lat, lon) in [(53.58, 3.1), (53.58, 7.3), (50.7, 3.1), (50.7, 7.3)] {
+            let n = f64::from(1u32 << ZOOM);
+            let south = (1.0 - f64::to_radians(lat).tan().asinh() / std::f64::consts::PI) / 2.0;
+            let tile = Tile { x: ((lon + 180.0) / 360.0 * n) as u32, y: (south * n) as u32 };
+            assert_ne!(tile.short(), tile.to_string());
+        }
     }
 
     #[test]

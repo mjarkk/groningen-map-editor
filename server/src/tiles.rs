@@ -89,12 +89,12 @@ fn state(tx: &Transaction, tile: Place, now: u64) -> rusqlite::Result<TileState>
     }))
 }
 
-/// `16984-10641 and 2 more`
+/// `MM61 (16984-10641) and 2 more`: editors of before know only the id.
 fn names(tiles: &[Place]) -> String {
     match tiles {
         [] => "no tile".into(),
-        [one] => one.to_string(),
-        [one, rest @ ..] => format!("{one} and {} more", rest.len()),
+        [one] => one.full(),
+        [one, rest @ ..] => format!("{} and {} more", one.full(), rest.len()),
     }
 }
 

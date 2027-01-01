@@ -55,7 +55,8 @@ visible at once in this copy of the map, and `look` shows it in milliseconds. Wo
 Coordinates are metres: x east, y north, z up. Always pass the same short `agent` name of your own (subagents: one each); \
 it is how the others and the person at the window see who does what.
 Read `rules` before your first change: it says what belongs in the map and what does not, such as labels, cars, parking places and lights.
-The map is divided into tiles of about 734 x 732 m. You can look everywhere, but change only what lies in tiles that your person has claimed; \
+The map is divided into tiles of about 734 x 732 m. Each has a short name for people, like MM61 (letters go on to the east, numbers to the south), \
+and an id, like 16984-10641: `tiles` takes both, and to your person you use the short one. You can look everywhere, but change only what lies in tiles that your person has claimed; \
 an edit elsewhere is refused and says which tile it is in. `tiles` shows them, claims, and publishes. Claim only what your task needs, because \
 nobody else can work there meanwhile: at most 16 at once, and they end after an hour in which you do nothing. What you do reaches the others \
 only when it is published, and what they publish comes into this map by itself, except in tiles that your person has claimed or changed. \
@@ -279,7 +280,7 @@ struct FeedbackArgs {
     ids: Vec<u64>,
     /// For resolve: what was done, or why nothing.
     note: Option<String>,
-    /// Filter: only in these tiles, such as "16984-10641".
+    /// Filter: only in these tiles, such as "MM61" or "16984-10641".
     #[serde(default)]
     tiles: Vec<String>,
     /// Filter: only in the tiles that your person has claimed (and those in `tiles`).
@@ -509,7 +510,7 @@ struct TilesArgs {
     /// release: end the claim without a new version.
     #[serde(rename = "do")]
     what: TilesDo,
-    /// Such as "16984-10641".
+    /// Such as "MM61", or its id "16984-10641": people use the short names, files have the ids.
     #[serde(default)]
     tiles: Vec<String>,
     /// Also the tiles in which these places [x, y] are.
@@ -707,7 +708,7 @@ fn wanted(a: &TilesArgs) -> Result<Vec<Place>> {
     const FAR: f64 = 100_000.0;
     let mut all: BTreeSet<Place> = BTreeSet::new();
     for t in &a.tiles {
-        all.insert(t.parse().map_err(|_| anyhow!("{t} is no tile; they look like 16984-10641"))?);
+        all.insert(Place::typed(t).map_err(|e| anyhow!(e))?);
     }
     for p in &a.at {
         if !p.iter().all(|v| v.abs() < FAR) {
@@ -728,7 +729,7 @@ fn long(seconds: u64) -> String {
 }
 
 fn describe_tile(place: Place, t: &online::Shown, s: &Session, all: &online::Overview) -> String {
-    let mut line = place.to_string();
+    let mut line = place.full();
     if let Place::At(tile) = place {
         let [a, _, c, _] = tile.outline();
         line += &format!(" around ({:.0}, {:.0})", (a[0] + c[0]) / 2.0, (a[1] + c[1]) / 2.0);
@@ -779,7 +780,7 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         false => Ok(&list[..]),
     };
     let new = |done: &[(Place, u32)]| -> Vec<String> {
-        done.iter().map(|(p, v)| format!("{p} version {v}")).collect()
+        done.iter().map(|(p, v)| format!("{} version {v}", p.short())).collect()
     };
     let said = match a.what {
         TilesDo::List => match s.look_at_tiles() {
@@ -794,8 +795,9 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
             let empty = list.iter().filter_map(|p| p.tile()).filter(|t| all.tiles.get(&Place::At(*t)).is_none_or(|t| t.version == 0 && !t.touched));
             for tile in empty {
                 said += &format!(
-                    ". {tile} is empty: the automatic ground is gone from it, and you make its ground yourself, up to all its borders. Its corners are {:?}; the \
+                    ". {} is empty: the automatic ground is gone from it, and you make its ground yourself, up to all its borders. Its corners are {:?}; the \
                      automatic ground beside it lies at z = {}",
+                    tile.short(),
                     tile.outline(),
                     ground::HEIGHT
                 );
@@ -830,7 +832,7 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         }
         TilesDo::TakeGround => {
             let taken = s.take_ground(named()?, a.dry_run)?;
-            let said = list.iter().map(|p| match taken.get(p).map(|models| models.join(", ")) {
+            let said = list.iter().map(|p| (p.short(), taken.get(p))).map(|(p, models)| match models.map(|models| models.join(", ")) {
                 Some(models) if a.dry_run => format!("the ground of {p} still lies in base: {models}. Without `dry_run` this moves it into the tile"),
                 Some(models) => format!("moved from base into {p}: {models}"),
                 None => format!("no ground of {p} lies in base"),
@@ -851,9 +853,10 @@ fn tiles(s: &Arc<Session>, a: TilesArgs) -> Answer {
         out.extend(shown.map(|(p, t)| describe_tile(*p, t, s, &all)));
         let there = all.tiles.values().filter(|t| t.version > 0).count();
         out.push(format!("{there} tiles have a version, {} of them are here", all.tiles.values().filter(|t| t.here.is_some()).count()));
-        out.extend(all.locks().into_iter().map(|(lock, tiles)| format!("LOCKED: {}; each {lock}", some(tiles.iter().map(Place::to_string), 20))));
+        out.extend(all.locks().into_iter().map(|(lock, tiles)| format!("LOCKED: {}; each {lock}", some(tiles.iter().map(|p| p.short()), 20))));
         if let Some(area) = &all.area {
-            out.push(format!("every tile of the province of Groningen can be claimed; they lie between {}-{} and {}-{}", area.x[0], area.y[0], area.x[1], area.y[1]));
+            let corner = |i: usize| Place::At(Tile { x: area.x[i], y: area.y[i] });
+            out.push(format!("every tile of the province of Groningen can be claimed; they lie between {} and {}", corner(0).full(), corner(1).full()));
         }
     } else {
         out.extend(list.iter().map(|p| describe_tile(*p, all.tiles.get(p).unwrap_or(&empty), s, &all)));
@@ -1198,7 +1201,7 @@ fn describe_feedback(f: &Feedback, from: Option<[f32; 2]>) -> String {
     let mut line = format!(
         "#{} at ({x:.1}, {y:.1}, {z:.1}) in {}, by {} {} ago",
         f.id,
-        feedback::tile_of(f),
+        feedback::tile_of(f).full(),
         f.by,
         long(now().saturating_sub(f.made))
     );
@@ -1217,7 +1220,7 @@ fn describe_feedback(f: &Feedback, from: Option<[f32; 2]>) -> String {
 fn query(s: &Session, a: &FeedbackArgs) -> Result<feedback::Query> {
     let mut tiles: BTreeSet<Place> = BTreeSet::new();
     for t in &a.tiles {
-        tiles.insert(t.parse().map_err(|_| anyhow!("{t} is no tile; they look like 16984-10641"))?);
+        tiles.insert(Place::typed(t).map_err(|e| anyhow!(e))?);
     }
     if a.claimed {
         let all = s.online.overview();
@@ -2602,7 +2605,9 @@ mod tests {
     fn tiles_are_named_or_pointed_at() {
         let ask = |v: Value| wanted(&serde_json::from_value(v).unwrap());
         let got = ask(json!({"agent": "a", "do": "claim", "tiles": ["16984-10641", "base"], "at": [[0.0, 0.0], [1.0, 1.0]]}));
-        assert_eq!(online::names(&got.unwrap()), "base, 16984-10641");
+        assert_eq!(online::names(&got.unwrap()), "base, MM61");
+        let short = ask(json!({"agent": "a", "do": "claim", "tiles": ["mm61", "MM61", "16984-10641"]}));
+        assert_eq!(short.unwrap(), [Place::At(Tile { x: 16984, y: 10641 })]);
         assert!(ask(json!({"agent": "a", "do": "claim", "tiles": ["16984"]})).is_err());
         assert!(ask(json!({"agent": "a", "do": "claim", "at": [[1e300, 0.0]]})).is_err());
     }

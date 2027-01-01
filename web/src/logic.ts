@@ -52,6 +52,18 @@ export function squareOf(id: TileId): Square | null {
   return parts ? { x: Number(parts[1]), y: Number(parts[2]) } : null
 }
 
+/** The tile `AA0` of the short names: `SHORT` in `shared/src/grid.rs`. */
+const SHORT: Square = { x: 16660, y: 10580 }
+
+/** What people call a tile: `MM61`. Its column in two letters, then its row. Outside the Netherlands it is the id. */
+export function shortOf(id: TileId): string {
+  const square = squareOf(id)
+  if (!square) return id
+  const [x, y] = [square.x - SHORT.x, square.y - SHORT.y]
+  if (x < 0 || x >= 26 * 26 || y < 1 || y > 999) return id
+  return `${String.fromCharCode(65 + Math.floor(x / 26), 65 + (x % 26))}${y}`
+}
+
 /** All squares that may be claimed, and others that have a version or a claim. By row. */
 export function rowsOf(area: Row[], tiles: TileState[]): Map<number, number[]> {
   const rows = new Map<number, Set<number>>()

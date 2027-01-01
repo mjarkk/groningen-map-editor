@@ -142,7 +142,7 @@ impl Work {
     }
 }
 
-/// `New: 16984-10641, 16985-10641 by kim; 12 tiles by sam`.
+/// `New: MM61, MN61 by kim; 12 tiles by sam`.
 fn told(came: &BTreeMap<Place, String>) -> String {
     const NAMED: usize = 5;
     let mut of: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
