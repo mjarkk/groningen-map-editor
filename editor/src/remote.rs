@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use shared::api::{
     AllFeedback, Blob, Claim, ClaimTiles, Claims, DeleteFeedback, Download, Downloads, Failure, Feedback, MOST_BLOBS, Me,
     NewFeedback, PROTOCOL, Presence, Present, Publish, Published, ReleaseTiles, Released, ResolveFeedback, Sha, TileState,
-    Tiles, Upload, Uploads, WantDownloads, WantUploads,
+    Tiles, Upload, Uploads, Versions, WantDownloads, WantUploads,
 };
 use shared::grid::Place;
 
@@ -152,6 +152,11 @@ impl Server {
             bail!("the server speaks version {} and this program {PROTOCOL}; update this program", me.protocol);
         }
         Ok(me)
+    }
+
+    /// All versions of a tile, newest first.
+    pub fn versions(&self, tile: Place) -> Result<Versions> {
+        self.get(&format!("/tiles/{tile}/versions"))
     }
 
     /// For what makes new versions of tiles.

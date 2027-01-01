@@ -55,7 +55,8 @@ else and does one tile at a time, `base` too; tiles that somebody has claimed go
 - **Until then the tile is locked**: `POST /claims` and `POST /publish` refuse it with 403 `not_allowed`. `GET /tiles` says `unconverted: true`, and the editor and the page show it.
   A list in another format than the current one is refused with 400 `bad_request`, whoever sends it.
 - **Claims stay**, and so does work that was not published. An editor that has version 7 of a tile and sees version 8 with `converted_from: 7` knows that it has the same content: it
-  takes over the number, translates what is on that computer in the same way, and the work goes on. When somebody published after the conversion, there is no such number for the version
+  takes over the number, translates what is on that computer in the same way, and the work goes on. After several conversions it follows `converted_from` back through
+  `GET /tiles/<id>/versions`, for tiles that its person changed or has claimed. When somebody published after the conversion, there is no such number for the version
   here, and the work is overtaken as always.
 - A tile that **cannot be converted**, because it has something that the translation does not know, stays as it is, and locked. The reason is in the log, and for admins in `problem` of
   `GET /tiles`; others only hear there that it is so. The others go on. It is tried again at the next start. When the storage does not answer, the server tries again after half a minute, and then ever less often.

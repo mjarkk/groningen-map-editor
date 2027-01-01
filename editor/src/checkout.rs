@@ -10,7 +10,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use shared::api::{Blob, MOST_CLAIMS, NewVersion, PROTOCOL, Publish, Sha, TileState, Tiles};
+use shared::api::{Blob, MOST_CLAIMS, NewVersion, PROTOCOL, Publish, Sha, TileState, Tiles, Version};
 use shared::grid::Place;
 use shared::tile::{Manifest, Plans};
 
@@ -153,6 +153,17 @@ pub fn begin(dir: &Path, me: &str) -> Result<()> {
     )?)
 }
 
+/// Whether `version` came from `before` by conversions alone; there is one for every format that came in between.
+fn is_conversion_of(all: &[Version], mut version: u32, before: u32) -> bool {
+    while version > before {
+        match all.iter().find(|v| v.version == version).and_then(|v| v.converted_from) {
+            Some(from) if from < version => version = from,
+            _ => return false,
+        }
+    }
+    version == before
+}
+
 impl Checkout {
     pub fn open(dir: &Path, blobs: Blobs, access: Access) -> Result<Self> {
         let mut list: List = serde_json::from_slice(&fs::read(dir.join(LIST))?).context(LIST)?;
@@ -226,9 +237,14 @@ impl Checkout {
         }
         (self.list.me, self.list.protocol) = (me, protocol);
         let seen = self.server.tiles()?;
+        let touched = world.read().touched.clone();
         for t in &seen.tiles {
+            let Some(from) = t.converted_from else { continue };
+            let Some(h) = self.list.tiles.get_mut(&t.id).filter(|h| h.version > 0 && h.version < t.version) else { continue };
+            // Every step back is a request, so only for tiles that somebody works on; the others are fetched again.
+            let worked_on = touched.contains(&t.id) || t.claim.as_ref().is_some_and(|c| c.by == self.list.me);
             // The same content in the current format, which is what is here too. So work on it goes on.
-            if let Some(h) = self.list.tiles.get_mut(&t.id).filter(|h| h.version > 0 && t.converted_from == Some(h.version)) {
+            if from == h.version || worked_on && is_conversion_of(&self.server.versions(t.id)?.versions, t.version, h.version) {
                 (h.version, h.manifest) = (t.version, t.manifest.as_ref().map(|m| m.sha256.clone()));
             }
         }
@@ -860,6 +876,26 @@ mod tests {
             assert_eq!(self.run.block_on(server::convert::once(&self.app)).map_err(|f| f.failure.error).unwrap(), 0);
         }
 
+        /// The first version as the server of each format in between would have left it, and then the conversion by this one.
+        fn convert_by_way_of_the_second_format(&self) {
+            self.convert();
+            let second = self.app.change(|tx, _| {
+                Ok(tx.query_row("SELECT manifest FROM versions WHERE version = 2", [], |r| r.get::<_, String>(0))?)
+            });
+            let list = self.run.block_on(second).map_err(|f| f.failure.error).unwrap();
+            let list = Sha::new(&list).unwrap();
+            let Storage::Folder(folder) = &self.app.storage else { panic!() };
+            let text = zstd::decode_all(&fs::read(folder.path(&list)).unwrap()[..]).unwrap();
+            let text = String::from_utf8(text).unwrap().replace(shared::tile::FORMAT, shared::old::SECOND);
+            self.sql("DELETE FROM conversions", ());
+            self.sql("DELETE FROM version_blobs WHERE version = 2", ());
+            self.sql("DELETE FROM versions WHERE version = 2", ());
+            self.put(2, "sam", &zstd::encode_all(text.as_bytes(), 9).unwrap(), &[]);
+            self.sql("INSERT OR IGNORE INTO version_blobs (tile, version, sha256) SELECT tile, 2, sha256 FROM version_blobs WHERE version = 1", ());
+            self.sql("INSERT INTO conversions (tile, version, converted_from) VALUES (?, 2, 1)", (A,));
+            self.convert();
+        }
+
         fn person(&self, name: &str) -> Person {
             let dir = self.folder.0.join(name);
             if !is_one(&dir) {
@@ -1028,6 +1064,35 @@ mod tests {
         kim.claim().unwrap();
         assert_eq!(kim.posts(), 2);
         assert_eq!(kim.publish().unwrap().done, [(place(), 3)]);
+    }
+
+    #[test]
+    fn unpublished_work_goes_on_across_two_conversions() {
+        let bench = Bench::new("twice");
+        let mut kim = bench.left("kim");
+        bench.claim("kim");
+        bench.convert_by_way_of_the_second_format();
+        kim.look();
+        let held = &kim.checkout.held()[&place()];
+        assert!(held.version == 3 && held.until.is_some(), "{held:?}");
+        kim.move_all(0.5).unwrap();
+        assert_eq!(kim.publish().unwrap().done, [(place(), 4)]);
+    }
+
+    #[test]
+    fn who_published_between_two_conversions_was_first() {
+        let sam = |version, converted_from| Version {
+            version,
+            manifest: Blob { sha256: Sha::of_digest(&[0; 32]), size: 1 },
+            by: "sam".into(),
+            at: 0,
+            note: String::new(),
+            restored_from: None,
+            converted_from,
+        };
+        let all = [sam(4, Some(3)), sam(3, None), sam(2, Some(1)), sam(1, None)];
+        assert!(is_conversion_of(&all, 4, 3) && is_conversion_of(&all, 2, 1));
+        assert!(!is_conversion_of(&all, 4, 2) && !is_conversion_of(&all, 4, 1));
     }
 
     #[test]
