@@ -1,0 +1,14 @@
+{
+  "title": "Dead end (L8)",
+  "group": "Information",
+  "size": [400, 600],
+  "depth": 20,
+  "sheet": {"shape": "rect", "radius": 20},
+  "color": "#005b8c",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [9, 9, 382, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 12}, "line": 9}},
+    {"area": [182, 140, 36, 390], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect"}}},
+    {"area": [128, 80, 144, 68], "color": "#bb1e10", "draw": {"kind": "shape", "shape": {"shape": "rect"}}}
+  ]
+}

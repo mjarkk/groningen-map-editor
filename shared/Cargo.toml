@@ -9,3 +9,12 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# For drawing signs: joins and clips areas in whole numbers, so that it gives the same on every computer.
+i_overlay = { version = "9.5", default-features = false }
+# The sines of the system differ from computer to computer.
+libm = "0.2"
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+
+[dev-dependencies]
+# What the editor divides the areas of a sign with.
+earcutr = "0.4"

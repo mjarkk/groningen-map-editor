@@ -18,6 +18,7 @@ use crate::claims::Lock;
 use crate::files::{MapFile, MapFiles};
 use crate::geom::Lookup;
 use crate::near::Near;
+use crate::signs::Signs;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -334,6 +335,12 @@ impl Object {
         )
     }
 
+    /// Its own y axis: where a light shines, or who looks at it stands. Has length 1.
+    pub fn facing(&self) -> Vec3 {
+        let y = self.rot.map_or(Vec3::Y, |r| Vec3::new(r[3] as f32, r[4] as f32, r[5] as f32));
+        y.try_normalize().unwrap_or(Vec3::Y)
+    }
+
     /// Degrees, counter-clockwise from above.
     pub fn yaw(&self) -> f64 {
         self.rot.map_or(0.0, |r| r[1].atan2(r[0]).to_degrees())
@@ -354,7 +361,7 @@ impl Object {
 
     /// Looked at for every object of the map, so without reading the JSON.
     pub fn collides(&self) -> bool {
-        self.extra.contains("\"collision\"") && !self.extra.contains("\"collision\":\"none\"")
+        self.kind == Kind::Sign || self.extra.contains("\"collision\"") && !self.extra.contains("\"collision\":\"none\"")
     }
 }
 
@@ -501,6 +508,8 @@ pub struct World {
     /// How many times a save put shapes elsewhere, which is no change of the map.
     pub moves: u64,
     pub near: Near,
+    /// The designs of signs, and the models that the program makes from them. They are no part of the map.
+    pub signs: Signs,
 }
 
 /// How much old geometry a project keeps for undo, unless `undo_gb` in its project.json says otherwise.
@@ -535,6 +544,7 @@ impl World {
             plans: self.plans.clone(),
             moves: self.moves,
             near: Near::default(),
+            signs: self.signs.clone(),
         }
     }
 
@@ -560,7 +570,8 @@ impl World {
             };
             (id, before, after)
         });
-        let objects = objects.collect();
+        let objects: Vec<Edit<u64, Object>> = objects.collect();
+        self.follow_signs(objects.iter().map(|o| o.0));
         let shapes = draft.shapes.into_iter().map(|(key, after)| {
             let after = after.map(Arc::new);
             let before = match &after {
@@ -744,6 +755,7 @@ impl World {
                 None => self.objects.remove(id),
             };
         }
+        self.follow_signs(change.objects.iter().map(|o| o.0));
         for (k, before, _) in &change.shapes {
             match before {
                 Some(s) => self.shapes.insert(k.clone(), s.clone()),
@@ -793,13 +805,14 @@ impl World {
         Ok(swap)
     }
 
+    /// The model of the map that it has. See also `model_of`.
     pub fn shape_of(&self, o: &Object) -> Option<&Arc<Shape>> {
         o.shape.as_ref().and_then(|s| self.shapes.get(s))
     }
 
     /// Centre and radius in the world.
     pub fn sphere(&self, o: &Object) -> (Vec3, f32) {
-        if let Some(s) = self.shape_of(o) {
+        if let Some(s) = self.model_of(o) {
             let xf = o.transform();
             let scale = xf
                 .matrix3

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use anyhow::{Error, Result, bail};
 use glam::Vec3;
 use shared::grid::{Place, Tile};
-use shared::tile::{AUTOMATIC, check_material, check_object};
+use shared::tile::{AUTOMATIC, AUTOMATIC_SIGNS, check_material, check_object};
 
 use crate::files::MapFile;
-use crate::model::{Change, Draft, Material, Object, Shape, World};
+use crate::model::{Change, Draft, Kind, Material, Object, Shape, World};
 use crate::tile::{place_of, places_changed};
 
 /// By whom changes are that came from the server.
@@ -203,6 +203,14 @@ impl World {
             if !same {
                 check_object(place_of(o), o.kind, &o.name, &serde_json::from_str(&o.extra)?).map_err(Error::msg)?;
             }
+        }
+        if touch.objects.iter().any(|(_, o)| o.is_some_and(|o| o.kind == Kind::Sign && o.shape.is_some())) {
+            bail!("a sign takes no `shape`: its model follows from its `design`");
+        }
+        let names = touch.shapes.iter().chain(&touch.materials).copied();
+        let names = names.chain(touch.objects.iter().filter_map(|(_, o)| (*o)?.shape.as_ref()));
+        if let Some(name) = names.into_iter().find(|n| n.starts_with(AUTOMATIC_SIGNS)) {
+            bail!("{name} is of a sign, and the program makes that itself. Place a sign with `kind: \"sign\"`, and change its design with the tool `signs`");
         }
         for (name, m) in &touch.new_materials {
             check_material(name, &serde_json::from_str(&m.json)?).map_err(Error::msg)?;

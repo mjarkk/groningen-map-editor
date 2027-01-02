@@ -77,9 +77,11 @@ level and `simplify` the versions for far away are made. `collision` is a simple
 
 `{"shape": "art/...dae", "pos": [x, y, z], "yaw": 90}` with a shape of the file or the project, or
 `{"kind": "spot_light", "name": "lamp_1", "pos": [x, y, z], "fields": {"range": 20}}` for another kind: `spot_light`, `point_light`,
-`water` or `start`. docs/server.md has the fields of each.
+`water`, `start` or `sign`. docs/server.md has the fields of each.
 
 - A `spot_light` shines along its own y axis, so without `rot` to the north: `"rot": [1, 0, 0, 0, 0, 1, 0, -1, 0]` is straight down.
+- A `sign` has a design of the tool `signs` in its fields: `{"design": "street-name", "values": {"street": "Herestraat"}}`. Its y axis points to who reads
+  it: `"yaw": 180` is for who goes north. It takes no `shape` and no `scale`.
 - `yaw` in degrees counter-clockwise, or `rot`: the rows of the matrix M in `world = M * point`, without scale. `scale`: `[x, y, z]`.
 - `collision`: `"mesh"`, `"simple"` (its collision shape) or `"none"`. Default, like all other fields: as most copies of that shape
   in the project.

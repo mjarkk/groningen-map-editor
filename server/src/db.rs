@@ -100,6 +100,25 @@ CREATE TABLE IF NOT EXISTS conversions (
     PRIMARY KEY (tile, version),
     FOREIGN KEY (tile, version) REFERENCES versions
 ) STRICT, WITHOUT ROWID;
+-- Designs of signs, by the name that signs in tiles ask for. None is ever deleted.
+CREATE TABLE IF NOT EXISTS signs (
+    name TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    retired INTEGER NOT NULL DEFAULT 0
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sign_versions (
+    name TEXT NOT NULL REFERENCES signs,
+    version INTEGER NOT NULL,
+    design TEXT NOT NULL,
+    by TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (name, version)
+) STRICT;
+-- One row, as `changed`, for what `GET /signs` gives.
+CREATE TABLE IF NOT EXISTS signs_changed (number INTEGER NOT NULL) STRICT;
+INSERT INTO signs_changed SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM signs_changed);
+CREATE TRIGGER IF NOT EXISTS sign_saved AFTER INSERT ON sign_versions BEGIN UPDATE signs_changed SET number = number + 1; END;
+CREATE TRIGGER IF NOT EXISTS sign_retired AFTER UPDATE OF retired ON signs BEGIN UPDATE signs_changed SET number = number + 1; END;
 ";
 
 pub fn open(path: &Path) -> Result<Connection, String> {
@@ -184,9 +203,13 @@ pub fn feedback_changed(tx: &Transaction) -> rusqlite::Result<u64> {
     tx.query_row("SELECT number FROM feedback_changed", [], |row| row.get(0))
 }
 
+pub fn signs_changed(tx: &Transaction) -> rusqlite::Result<u64> {
+    tx.query_row("SELECT number FROM signs_changed", [], |row| row.get(0))
+}
+
 /// At the start of the server: a number beyond all that were given out before, also when the database is an older copy.
 pub fn leap(tx: &Transaction, now: u64) -> rusqlite::Result<()> {
-    for table in ["changed", "feedback_changed"] {
+    for table in ["changed", "feedback_changed", "signs_changed"] {
         let text = format!("UPDATE {table} SET number = MAX(number + 1, ? * 1000)");
         tx.execute(&text, [now])?;
     }
@@ -245,6 +268,16 @@ impl Column for Role {
         [Self::Viewer, Self::Member, Self::Admin]
             .into_iter()
             .find(|role| role.write() == text)
+    }
+}
+
+/// A design of signs, as JSON.
+impl Column for serde_json::Value {
+    fn write(&self) -> String {
+        self.to_string()
+    }
+    fn read(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
     }
 }
 

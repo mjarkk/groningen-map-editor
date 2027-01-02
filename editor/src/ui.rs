@@ -184,6 +184,8 @@ struct Key {
     height: u32,
     world: Option<PathBuf>,
     rev: u64,
+    /// `Signs::looks`.
+    signs: u64,
     agents: Vec<(String, u64, u64)>,
     show: [bool; 7],
     /// `Online::news` while the tiles are shown.
@@ -671,7 +673,8 @@ impl Editor {
         // An edit in progress holds the world for a moment. The map of before is good enough to look around in, and the next tick
         // tries again.
         let world = self.session.world().ok()?;
-        let rev = world.try_read().map(|w| w.rev).or(self.drawn.as_ref().map(|d| d.rev))?;
+        let now = world.try_read().map(|w| (w.rev, w.signs.looks()));
+        let (rev, signs) = now.or(self.drawn.as_ref().map(|d| (d.rev, d.signs)))?;
         let (bounds, scale) = self.area;
         let (w, h) = (
             f32::from(bounds.size.width) * scale,
@@ -693,6 +696,7 @@ impl Editor {
             height: (h * shrink) as u32,
             world: Some(dir),
             rev,
+            signs,
             // Marks fade slowly: a new picture every ten seconds is enough for that.
             agents: agents
                 .iter()

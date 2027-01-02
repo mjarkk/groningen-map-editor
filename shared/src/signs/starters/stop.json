@@ -1,0 +1,13 @@
+{
+  "title": "Stop (B7)",
+  "group": "Priority",
+  "size": [700, 700],
+  "depth": 20,
+  "sheet": {"shape": "octagon"},
+  "color": "#bb1e10",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [10, 10, 680, 680], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "octagon"}, "line": 9}},
+    {"area": [40, 200, 620, 300], "color": "#ffffff", "draw": {"kind": "text", "text": "STOP", "height": 220, "font": "bold"}}
+  ]
+}

@@ -230,7 +230,7 @@ pub fn fresh_edits(world: &World, agents: &[Agent], seconds: u64, lines: &mut Ve
             if left == 0 {
                 return;
             }
-            let (min, max) = match world.shape_of(o) {
+            let (min, max) = match world.model_of(o) {
                 Some(s) => (s.min - 0.05, s.max + 0.05),
                 None => (Vec3::splat(-0.5), Vec3::splat(0.5)),
             };
@@ -446,7 +446,7 @@ pub fn numbers(world: &World, view: &View, most: usize) -> Vec<(String, f32, f32
     let mut found: Vec<(f32, String, f32, f32)> = world
         .objects
         .values()
-        .filter(|o| o.shape.is_some())
+        .filter(|o| world.model_of(o).is_some())
         .filter_map(|o| {
             let (c, r) = world.sphere(o);
             // Large pieces of ground and buildings have their middle nowhere near what you see of them.

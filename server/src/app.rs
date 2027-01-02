@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use rusqlite::{Connection, Transaction};
 use shared::api::Role;
+use shared::signs::starters;
 
 use crate::api::Fault;
 use crate::claims::Ends;
@@ -14,6 +15,7 @@ use crate::db;
 use crate::people::{self, Caller};
 use crate::presence::Everybody;
 use crate::sign;
+use crate::signs;
 use crate::storage::{Folder, Storage};
 
 pub type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -85,6 +87,7 @@ impl App {
                     )));
                 }
             }
+            signs::begin(&tx, clock(), starters::all())?;
             db::leap(&tx, clock())?;
             Ok(Ok(()))
         };
@@ -140,7 +143,7 @@ impl App {
             if caller.role < least {
                 return Err(Fault::not_allowed(match least {
                     Role::Admin => "Only an admin may do that.",
-                    _ => "You may look and download, but not claim or publish. Ask an admin.",
+                    _ => "You may look and download, but not change the map or its signs. Ask an admin.",
                 }));
             }
             work(tx, &caller, now)

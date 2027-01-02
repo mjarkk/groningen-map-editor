@@ -11,16 +11,19 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use shared::api::{Claim, Code, Failure, Sha, TileState};
+use shared::signs::LARGEST_DESIGN;
 use tower_http::compression::CompressionLayer;
 
 use crate::app::{App, Token};
-use crate::{blobs, feedback, page, people, presence, sign, tiles};
+use crate::{blobs, feedback, page, people, presence, sign, signs, tiles};
 
 /// Enough for every request but a publication, which names all files of its tiles.
 const LARGEST_BODY: usize = 64 << 10;
 const LARGEST_PUBLICATION: usize = 8 << 20;
 /// 64 agents with the longest texts, written in the longest way.
 const LARGEST_PRESENCE: usize = 256 << 10;
+/// A design may be sent with more space and escapes than it is stored with.
+const LARGEST_SIGN: usize = 2 * LARGEST_DESIGN;
 
 pub type Answer<T> = Result<Json<T>, Fault>;
 
@@ -47,6 +50,13 @@ pub fn router(app: App) -> Router {
         .route("/feedback", get(feedback::list).post(feedback::add))
         .route("/feedback/{id}/resolve", post(feedback::resolve))
         .route("/feedback/{id}/delete", post(feedback::delete))
+        .route("/signs", get(signs::list))
+        .route(
+            "/signs/{name}",
+            put(signs::save).layer(DefaultBodyLimit::max(LARGEST_SIGN)),
+        )
+        .route("/signs/{name}/retire", post(signs::retire))
+        .route("/signs/{name}/versions", get(signs::versions))
         .route("/people", get(people::list).post(people::add))
         .route("/people/{name}/token", post(people::renew_token))
         .route("/people/{name}", put(people::set_role))

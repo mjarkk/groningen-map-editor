@@ -876,24 +876,35 @@ mod tests {
             assert_eq!(self.run.block_on(server::convert::once(&self.app)).map_err(|f| f.failure.error).unwrap(), 0);
         }
 
-        /// The first version as the server of each format in between would have left it, and then the conversion by this one.
-        fn convert_by_way_of_the_second_format(&self) {
+        /// The first version as the server of each format in between left it, one after another, and then the conversion by this one.
+        fn convert_by_way_of(&self, formats: &[&str]) {
+            (2..).zip(formats).for_each(|(version, format)| self.convert_to(version, format));
             self.convert();
-            let second = self.app.change(|tx, _| {
-                Ok(tx.query_row("SELECT manifest FROM versions WHERE version = 2", [], |r| r.get::<_, String>(0))?)
+        }
+
+        /// The conversion as the server of this format did it.
+        fn convert_to(&self, version: u32, format: &str) {
+            self.convert();
+            let new = self.app.change(move |tx, _| {
+                Ok(tx.query_row("SELECT manifest FROM versions WHERE version = ?", [version], |r| r.get::<_, String>(0))?)
             });
-            let list = self.run.block_on(second).map_err(|f| f.failure.error).unwrap();
+            let list = self.run.block_on(new).map_err(|f| f.failure.error).unwrap();
             let list = Sha::new(&list).unwrap();
             let Storage::Folder(folder) = &self.app.storage else { panic!() };
             let text = zstd::decode_all(&fs::read(folder.path(&list)).unwrap()[..]).unwrap();
-            let text = String::from_utf8(text).unwrap().replace(shared::tile::FORMAT, shared::old::SECOND);
-            self.sql("DELETE FROM conversions", ());
-            self.sql("DELETE FROM version_blobs WHERE version = 2", ());
-            self.sql("DELETE FROM versions WHERE version = 2", ());
-            self.put(2, "sam", &zstd::encode_all(text.as_bytes(), 9).unwrap(), &[]);
-            self.sql("INSERT OR IGNORE INTO version_blobs (tile, version, sha256) SELECT tile, 2, sha256 FROM version_blobs WHERE version = 1", ());
-            self.sql("INSERT INTO conversions (tile, version, converted_from) VALUES (?, 2, 1)", (A,));
-            self.convert();
+            let text = String::from_utf8(text).unwrap().replace(shared::tile::FORMAT, format);
+            for table in ["conversions", "version_blobs", "versions"] {
+                let text = match table {
+                    "conversions" => "DELETE FROM conversions WHERE version = ?",
+                    "version_blobs" => "DELETE FROM version_blobs WHERE version = ?",
+                    _ => "DELETE FROM versions WHERE version = ?",
+                };
+                self.sql(text, [version]);
+            }
+            self.put(version, "sam", &zstd::encode_all(text.as_bytes(), 9).unwrap(), &[]);
+            let files = "INSERT OR IGNORE INTO version_blobs (tile, version, sha256) SELECT tile, ?, sha256 FROM version_blobs WHERE version = ?";
+            self.sql(files, (version, version - 1));
+            self.sql("INSERT INTO conversions (tile, version, converted_from) VALUES (?, ?, ?)", (A, version, version - 1));
         }
 
         fn person(&self, name: &str) -> Person {
@@ -1067,16 +1078,49 @@ mod tests {
     }
 
     #[test]
-    fn unpublished_work_goes_on_across_two_conversions() {
-        let bench = Bench::new("twice");
-        let mut kim = bench.left("kim");
-        bench.claim("kim");
-        bench.convert_by_way_of_the_second_format();
+    fn unpublished_work_goes_on_across_all_conversions() {
+        use shared::old::{SECOND, THIRD};
+        for (name, formats) in [("twice", &[THIRD][..]), ("thrice", &[SECOND, THIRD])] {
+            let bench = Bench::new(name);
+            let mut kim = bench.left("kim");
+            bench.claim("kim");
+            bench.convert_by_way_of(formats);
+            kim.look();
+            let held = &kim.checkout.held()[&place()];
+            let last = formats.len() as u32 + 2;
+            assert!(held.version == last && held.until.is_some(), "{held:?}");
+            kim.move_all(0.5).unwrap();
+            assert_eq!(kim.publish().unwrap().done, [(place(), last + 1)]);
+        }
+    }
+
+    #[test]
+    fn work_in_a_tile_of_the_third_format_goes_on_in_the_fourth() {
+        let bench = Bench::new("third");
+        drop(bench.left("sam"));
+        bench.convert_to(2, shared::old::THIRD);
+        // As the editor of before had it: fetched, claimed and changed.
+        let mut kim = bench.person("kim");
         kim.look();
-        let held = &kim.checkout.held()[&place()];
-        assert!(held.version == 3 && held.until.is_some(), "{held:?}");
-        kim.move_all(0.5).unwrap();
+        kim.with(|c, h| c.fetch(&[place()].into(), h)).unwrap();
+        assert_eq!(kim.posts(), 1, "it shows before the server converted it");
+        assert!(matches!(kim.world.read().locks[&place()], Lock::Unconverted(None)));
+        bench.claim("kim");
+        kim.world.write().touched = [place()].into();
+        let moved: Vec<_> = kim.world.read().objects.iter().map(|(id, o)| (*id, Some(Object { pos: [9.0, o.pos[1], o.pos[2]], ..(**o).clone() }))).collect();
+        kim.world.write().commit("kim", "moved", Draft { objects: moved, ..Default::default() });
+        kim.with(|_, h| (h.save)()).unwrap();
+        drop(kim);
+
+        let mut kim = bench.open("kim");
+        assert_eq!(kim.posts(), 1, "and from the disk");
+        bench.convert();
+        kim.look();
+        assert!(kim.world.read().locks.is_empty() && kim.checkout.held()[&place()].version == 3);
         assert_eq!(kim.publish().unwrap().done, [(place(), 4)]);
+        let blobs = kim.checkout.blobs.clone();
+        let list = kim.checkout.held()[&place()].manifest.clone().unwrap();
+        assert_eq!(tile::read(&blobs, &list, place()).unwrap().objects[0].pos[0], 9.0);
     }
 
     #[test]

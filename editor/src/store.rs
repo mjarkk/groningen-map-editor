@@ -360,7 +360,7 @@ fn size_in_pack(s: &Shape) -> u64 {
     (size_of_val(s.vertices()) + size_of_val(s.indices())) as u64
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = File::create(&tmp)?;
     f.write_all(bytes)?;

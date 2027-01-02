@@ -3,8 +3,8 @@
 The map is divided into tiles. People claim tiles, change them on their own computer and publish a new version, which ends the claim.
 
 - **R2 is the source of truth.** The bucket is private. It holds files named after their content (`blobs/<sha256>`), never changed once written.
-- **The server** (`server/`, Rust with a SQLite file; `web/` is its page) knows the people, the claims and which version of every tile is the current one. It
-  gives out addresses that work for an hour: for downloads and uploads people talk to R2 itself.
+- **The server** (`server/`, Rust with a SQLite file; `web/` is its page) knows the people, the claims and which version of every tile is the current one. Feedback and the
+  designs of signs are in its database too, and nowhere else. It gives out addresses that work for an hour: for downloads and uploads people talk to R2 itself.
 - Without R2 the server keeps the files in a folder and gives addresses of itself, signed in the same way. That is for tests and for trying it out.
 
 ## Tiles
@@ -24,7 +24,7 @@ the map, and goes when the person claims the tile there. For the others it stays
 ## Rules
 
 - Token: `gme_` and 43 characters (32 random bytes, URL-safe base64). The server keeps its SHA-256 only and shows it once.
-- Roles: `viewer` downloads; `member` also claims and publishes; `admin` also manages people, breaks claims and restores versions.
+- Roles: `viewer` downloads; `member` also claims and publishes, and makes designs of signs; `admin` also manages people, breaks claims and restores versions.
 - One claim per tile, and at most 16 tiles per person at once (`MOST_CLAIMS`, 409 `too_many`). It ends by publishing, by letting go, or one hour (`CLAIM_LASTS`) after the
   agents of that person last did something. Anybody who publishes must have the claim **now**.
 - Claiming, publishing and letting go is done by agents, through the editor. The web page only shows it; there an admin can end a claim of somebody who is gone.
@@ -65,7 +65,7 @@ else and does one tile at a time, `base` too; tiles that somebody has claimed go
 - `groningen-map-server check` only reads: it says for every tile whether it can be converted, and what of it gets lost. It also works before the update, beside a server of
   before.
 
-`protocol` of `GET /me` is another number for every format: 3 now. Editors that know only a lower one stop there and say that they must be updated; they can still update themselves. An
+`protocol` of `GET /me` is another number for every format: 4 now. Editors that know only a lower one stop there and say that they must be updated; they can still update themselves. An
 editor of now lets people look at the map of a server with a lower protocol, but not work.
 
 ## Checklist
@@ -79,7 +79,7 @@ editor of now lets people look at the map of a server with a lower protocol, but
 
 | Request | Answer |
 |---|---|
-| `GET /me` | `{"name", "role", "protocol": 3}` |
+| `GET /me` | `{"name", "role", "protocol": 4}` |
 | `GET /tiles` | `{"area": {"x": [a, b], "y": [c, d]}, "rows": [[y, a, b]], "now", "tiles": [Tile]}`; every tile that has a version or a claim. `rows` are the tiles that may be claimed, from column a to b; `area` is the rectangle around them |
 | `GET /tiles/<id>/versions` | `{"versions": [{"version", "manifest", "by", "at", "note", "restored_from"?, "converted_from"?}]}`, newest first |
 | `POST /claims` `{"tiles": [ids], "note"?}` | `{"claims": [Claim]}`; all or none. 409 `taken` with `"taken": [Claim]`, or `too_many`. Claiming again what is yours renews it |
@@ -87,12 +87,16 @@ editor of now lets people look at the map of a server with a lower protocol, but
 | `POST /downloads` `{"blobs": [sha256]}` | `{"expires", "blobs": [{"sha256", "size", "url"}]}`; at most 200. Any role. 404 `not_found` with `"missing"` |
 | `POST /uploads` `{"blobs": [{"sha256", "size"}]}` | `{"expires", "present": [sha256], "blobs": [{"sha256", "url", "headers": {..}}]}`; at most 200, each at most 64 MiB. For who has a claim, or an admin. Send with `PUT` and exactly these headers |
 | `POST /publish` `{"tiles": [{"tile", "base", "manifest": sha256, "blobs": [sha256]}], "note", "keep"?}` | `{"tiles": [Tile]}`. `blobs` is all that the manifest needs. 409 `not_yours`, `outdated` (with `"tiles": [Tile]`) or `missing_blobs` (with `"missing"`). `keep: true` keeps the claims |
-| `POST /presence` `{"agents": [{"name", "at": [x, y, z], "eye"?, "fov"?, "above"?, "doing", "idle"}], "totals"?: [{"looks", "edits"}]}` | `{"changed", "feedback", "now", "until": {"<name>": time}, "people": [{"name", "agents", "totals"?}]}`: tells where your agents are and gives everybody's. Any role |
+| `POST /presence` `{"agents": [{"name", "at": [x, y, z], "eye"?, "fov"?, "above"?, "doing", "idle"}], "totals"?: [{"looks", "edits"}]}` | `{"changed", "feedback", "signs", "now", "until": {"<name>": time}, "people": [{"name", "agents", "totals"?}]}`: tells where your agents are and gives everybody's. Any role |
 | `GET /presence` | the same, without telling anything |
 | `GET /feedback` | `{"now", "feedback": [Feedback]}`; all of it, also what was resolved, oldest first. Any role |
 | `POST /feedback` `{"at": [x, y, z], "text"}` | `Feedback`. Any role, and no claim is needed. At most 1000 characters, and 1000 unresolved pieces of one person |
 | `POST /feedback/<id>/resolve` `{"resolved", "note"?}` | `Feedback`; who left it, a member or an admin. `false` opens it again. What is so already stays as it was |
 | `POST /feedback/<id>/delete` `{}` | `{}`; who left it, or an admin |
+| `GET /signs` | `{"now", "signs": [Sign]}`; the current version of every design, also of those that are retired, in the order of their names. Any role |
+| `PUT /signs/<name>` `{"base", "design"}` | `Sign`; member. `base` is the version it was made from, 0 for a new design. 409 `outdated` when that is not the current one. 400 for a name or a design that is not right, or one more than 2000 designs |
+| `POST /signs/<name>/retire` `{"retired"}` | `Sign`; member. `false` takes it back. What is so already stays as it was |
+| `GET /signs/<name>/versions` | `{"versions": [{"version", "design", "by", "at"}]}`, newest first. Any role |
 | `POST /restore` `{"tile", "version"}` | `{"tile": Tile}`; admin; refused while another has the claim |
 | `GET /people` | `{"people": [{"name", "role", "since", "last_seen"?, "days": [{"day", "published", "downloaded", "uploaded"}]}]}`; admin |
 | `POST /people` `{"name", "role"}` | `{"name", "role", "token"}`; admin |
@@ -104,10 +108,25 @@ editor of now lets people look at the map of a server with a lower protocol, but
 "Conversion" for the last three.
 `Claim`: `{"tile", "by", "since", "until", "note"?}`.
 `Feedback`: `{"id", "at": [x, y, z], "text", "by", "made", "resolved"?: {"by", "at", "note"?}}`.
+`Sign`: `{"name", "version", "design", "by", "at", "retired"?: true}`; `by` and `at` are those of this version. [signs.md](signs.md) has what is in a `design`.
 
 **Feedback** is what somebody thinks is wrong or missing at a place. It is kept in the database of the server and is no part of a tile, so that it can be left on the
 work of others. `feedback` of `/presence` differs after every change of it, as `changed` does for the tiles; a server from before has no such number. The numbers of
 deleted feedback are not used again. An editor shows it only within 150 m, or from above in a picture of at most 600 m high.
+
+**Signs**: a sign in a tile only names its design and has its own values; the designs are one list for the whole map. They are in the database of the server, not in R2 and in
+no tile: so they are in every backup of the database, no claim is needed for them, and a better design shows on all signs without a new version of any tile.
+
+- A name is 1 to 48 small letters, digits and `-`. It never changes, and no design is ever deleted, because signs ask for it by name. `retired` says that it is not for new
+  signs; those that have it still show it. It is no new version, and a new version does not take it back.
+- All versions are kept. `base` must be the current version, so nobody overwrites what they have not seen. Saving exactly what is current gives that back, whatever `base` is, and makes
+  no version: so a request whose answer got lost can be sent again.
+- Nothing is stored before `Design::read` in `shared/src/signs/mod.rs` passed, and then as the server writes it: with all sizes as numbers with a point, and what was left out filled
+  in. A design is at most 64 KB. Who gets one checks it again.
+- The server begins with the designs of `shared/src/signs/starters.rs`, by `server`. At every start it adds those of which it does not know the name yet, and never
+  touches one that is there: what people changed or retired stays so.
+- `signs` of `/presence` differs after every change, as `feedback` does; a server from before has no such number.
+- Designs are made and changed in the editor only, with its tool `signs`. The web page has nothing about signs. Editors draw them themselves.
 
 **Days**: what somebody did on each of the last 3 days (`LAST_DAYS`) on which they were active: their agents worked, or files went to or from them. `day` is its start, in
 UTC; the newest is first. `published` is how many versions of tiles they made, without those they restored; the other two are bytes. The server counts this itself, so it
@@ -131,7 +150,7 @@ The manifest is JSON, compressed with zstd, stored as a blob like all others. At
 
 ```json
 {
-  "format": "groningen-tile-3",
+  "format": "groningen-tile-4",
   "tile": "16984-10641",
   "outline": [[-468.274, -582.197], [265.612, -569.866], [253.256, 162.195], [-480.518, 149.865]],
   "packs": {},
@@ -176,6 +195,7 @@ object: it finds it again by this.
 | `point_light` | The same, with `radius` in the place of `range` and the angles |
 | `start` | Where one who opens the map can begin |
 | `signal` | What a traffic light means for traffic; not drawn, and beside the models of the light. It stands at the head of the light, and its y axis points to those who have to look at it. `signal`: its name in `signals.json`. `stop`: [x, y, z] on the road, where one stops for it, in the lane that waits. `road`: the `key` of that road, which has the name in its `signals` |
+| `sign` | A sign, which looks as its design on the server says. Its y axis points to who reads it. `design`: the name of the design. `values`: what this one fills in, by the names of the inputs of the design: at most 16 numbers, or texts of at most 120 characters. `posts`: `design`, those of the design, or `none`. `height` in metres, from the ground to the lower edge of the sheet, in the place of that of the design. With posts, `pos` is on the ground between their feet; without, it is the middle of the back of the sheet, unless there is a `height`: then it is on the ground again |
 
 Only in `base`: `group` (`automatic_ground`), `sky` (`brightness`, `shadow_distance`, `scattering`), `sun` (`latitude`, `longitude`, `axis_tilt`, `time`), `fog` (`color`, `density`, `height`,
 `visible_distance`), `clouds` (`color`, `coverage`, `height`, `wind_speed`) and `plane`, flat ground without end (`material`, `picture_size` in metres).
@@ -200,6 +220,8 @@ All that ends in `map` is the path of a picture in the map, such as `art/generat
 Whoever loads a tile must not trust it: other people made it. `Manifest::check` in `shared/src/tile.rs` allows only the kinds and fields above, with values that fit, only paths that stay
 in the map and name a picture, and only possible numbers; `tile::read` in the editor also checks the packs and the models. So nothing in a tile can be a script, or name a file to read.
 
-**`groningen-tile-2`** is the same without the kind `signal` and the field `signals` of a road. **`groningen-tile-1`** is the format before that, with the names of the game for which the
-map was made first. `shared/src/old.rs` translates both, and is the only place that knows those names. The editor still reads them, checks them as strictly as before the translation, and
+The server does not look whether the design of a `sign` exists, or has such inputs: designs change, and tiles stay. What is missing shows the default of the design.
+
+**`groningen-tile-3`** is the same without the kind `sign`. **`groningen-tile-2`** is that without the kind `signal` and the field `signals` of a road. **`groningen-tile-1`** is the
+format before that, with the names of the game for which the map was made first. `shared/src/old.rs` translates all three, and is the only place that knows those names. The editor still reads them, checks them as strictly as before the translation, and
 then once more as every other tile. Nothing writes them any more.

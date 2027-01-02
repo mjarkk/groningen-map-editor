@@ -1,0 +1,13 @@
+{
+  "title": "Priority road (B1)",
+  "group": "Priority",
+  "size": [848, 848],
+  "depth": 20,
+  "sheet": {"shape": "diamond", "radius": 40},
+  "color": "#ffffff",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [8, 8, 832, 832], "color": "#1a1a1a", "draw": {"kind": "shape", "shape": {"shape": "diamond", "radius": 36}, "line": 6}},
+    {"area": [124, 124, 600, 600], "color": "#f7b500", "draw": {"kind": "shape", "shape": {"shape": "diamond", "radius": 16}}}
+  ]
+}

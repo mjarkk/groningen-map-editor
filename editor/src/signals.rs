@@ -33,11 +33,10 @@ pub fn of(o: &Object) -> Option<Signal> {
     if o.kind != Kind::Signal {
         return None;
     }
-    let to = o.rot.map_or(Vec3::Y, |r| Vec3::new(r[3] as f32, r[4] as f32, r[5] as f32));
     let stop = o.fields().get("stop").and_then(point).map(|p| Vec3::from(p.map(|v| v as f32)));
     Some(Signal {
         at: o.position(),
-        facing: to.try_normalize().unwrap_or(Vec3::Y),
+        facing: o.facing(),
         stop: stop.filter(|p| p.is_finite()),
     })
 }

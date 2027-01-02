@@ -13,8 +13,9 @@ use serde_json::{Map, Value};
 
 use crate::api::{Blob, LARGEST_BLOB, Sha};
 use crate::grid::Place;
+use crate::signs;
 
-pub const FORMAT: &str = "groningen-tile-3";
+pub const FORMAT: &str = "groningen-tile-4";
 /// Of a list, unpacked.
 pub const LARGEST_LIST: u64 = 64 << 20;
 /// Bytes in a field.
@@ -25,6 +26,8 @@ const MOST_TEXTS: usize = 32;
 pub const PICTURES: [&str; 4] = ["dds", "png", "jpg", "jpeg"];
 /// Models in it are automatic ground, which every program lays itself.
 pub const AUTOMATIC: &str = "art/automatic_ground/";
+/// The same for the models of signs and their materials: every program makes them from the designs that it knows.
+pub const AUTOMATIC_SIGNS: &str = "art/automatic_signs/";
 /// Detail number of hidden collision geometry.
 pub const COLLISION_DETAIL: i32 = -1;
 /// The parking places, among the JSON files of the map.
@@ -159,10 +162,12 @@ pub enum Kind {
     Plane,
     /// What a traffic light means for traffic: where it stands, which way it faces and where one stops for it.
     Signal,
+    /// A sign: which design it has is on the server, see [`crate::signs`].
+    Sign,
 }
 
 impl Kind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Model,
         Self::Road,
         Self::Water,
@@ -176,10 +181,11 @@ impl Kind {
         Self::Clouds,
         Self::Plane,
         Self::Signal,
+        Self::Sign,
     ];
     /// The others are only in `base`.
-    pub const IN_TILES: [Self; 7] =
-        [Self::Model, Self::Road, Self::Water, Self::SpotLight, Self::PointLight, Self::Start, Self::Signal];
+    pub const IN_TILES: [Self; 8] =
+        [Self::Model, Self::Road, Self::Water, Self::SpotLight, Self::PointLight, Self::Start, Self::Signal, Self::Sign];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -196,6 +202,7 @@ impl Kind {
             Self::Clouds => "clouds",
             Self::Plane => "plane",
             Self::Signal => "signal",
+            Self::Sign => "sign",
         }
     }
 
@@ -228,6 +235,15 @@ impl Kind {
             }
             Self::Signal => const {
                 &[KEY, field("signal", Text), field("stop", Numbers(3)), field("road", Text)]
+            }
+            Self::Sign => const {
+                &[
+                    KEY,
+                    field("design", Design),
+                    field("values", Values),
+                    field("posts", One(&["design", "none"])),
+                    field("height", Number),
+                ]
             }
             Self::Water => const {
                 &[
@@ -339,6 +355,10 @@ pub enum Holds {
     Texts,
     /// Path of one in the map.
     Picture,
+    /// Name of a design of signs.
+    Design,
+    /// What a sign fills in, by the names of the inputs of its design.
+    Values,
 }
 
 const fn field(name: &'static str, holds: Holds) -> Field {
@@ -411,6 +431,8 @@ impl Holds {
             Self::Text => text(v),
             Self::Texts => v.as_array().is_some_and(|a| a.len() <= MOST_TEXTS && a.iter().all(text)),
             Self::Picture => text(v) && v.as_str().is_some_and(is_picture),
+            Self::Design => v.as_str().is_some_and(|s| signs::check_name(s).is_ok()),
+            Self::Values => signs::Values::deserialize(v).is_ok_and(|v| signs::check_values(&v).is_ok()),
         }
     }
 }
@@ -425,6 +447,13 @@ impl fmt::Display for Holds {
             Self::Text => write!(f, "a text of at most {LONGEST_TEXT} bytes"),
             Self::Texts => write!(f, "a list of at most {MOST_TEXTS} texts of at most {LONGEST_TEXT} bytes"),
             Self::Picture => f.write_str("the path of a picture in the map, such as art/generated/tex/brick.png"),
+            Self::Design => f.write_str("the name of a design of signs, such as street-name"),
+            Self::Values => write!(
+                f,
+                "at most {} numbers or texts of at most {} characters, by the names of the inputs of the design",
+                signs::MOST_INPUTS,
+                signs::LONGEST_VALUE
+            ),
         }
     }
 }
@@ -520,6 +549,10 @@ impl Manifest {
             if name.starts_with(AUTOMATIC) {
                 return Err(format!("the model {name} is automatic ground, which belongs to no tile"));
             }
+            let materials = model.parts.iter().map(|p| &*p.material);
+            if let Some(name) = materials.chain([&**name]).find(|n| n.starts_with(AUTOMATIC_SIGNS)) {
+                return Err(format!("{name} is of a sign, which the program makes itself: it belongs to no tile"));
+            }
             if !self.packs.contains_key(&model.blob) {
                 return Err(format!("the model {name} is in no pack"));
             }
@@ -528,6 +561,9 @@ impl Manifest {
             self.check_item(place, o).map_err(|e| format!("object {}: {e}", o.id))?;
         }
         for (name, material) in &self.materials {
+            if name.starts_with(AUTOMATIC_SIGNS) {
+                return Err(format!("the material {name} is of a sign, which the program makes itself: it belongs to no tile"));
+            }
             check_material(name, material)?;
         }
         for (name, part) in &self.loose {
@@ -546,6 +582,9 @@ impl Manifest {
         let mut numbers = numbers.chain(o.nodes.iter().flatten());
         if !numbers.all(|n| n.is_finite() && n.abs() < 1e7) {
             return Err("it has impossible numbers".into());
+        }
+        if o.kind == Kind::Sign && o.shape.is_some() {
+            return Err("it is a sign with a model, but every program makes that itself".into());
         }
         if let Some(name) = o.shape.as_ref().filter(|s| !self.shapes.contains_key(*s)) {
             return Err(format!("its model {name} is not in the tile"));
@@ -607,6 +646,7 @@ mod tests {
         let place: Place = "16984-10641".parse().unwrap();
         let ok = |kind, name, v| check_object(place, kind, name, &fields(v));
         ok(Kind::Model, "post 1", json!({"collision": "none", "night_glow": [1, 0.5, 0], "key": "a"})).unwrap();
+        ok(Kind::Sign, "", json!({"design": "street-name", "values": {"street": "Herestraat", "way": 90}, "posts": "none"})).unwrap();
         for (kind, name, v) in [
             (Kind::Model, "", json!({"script": "x"})),
             (Kind::Model, "", json!({"Collision": "none"})),
@@ -621,6 +661,11 @@ mod tests {
             (Kind::Road, "", json!({"signals": "a"})),
             (Kind::Road, "", json!({"signals": [1]})),
             (Kind::Signal, "", json!({"stop": [1, 2]})),
+            (Kind::Sign, "", json!({"design": "Street Name"})),
+            (Kind::Sign, "", json!({"design": "../street"})),
+            (Kind::Sign, "", json!({"values": {"street": ["a"]}})),
+            (Kind::Sign, "", json!({"values": {"street": "a\nb"}})),
+            (Kind::Sign, "", json!({"values": "a"})),
         ] {
             assert!(ok(kind, name, v.clone()).is_err(), "{kind} {name} {v}");
         }
@@ -635,6 +680,28 @@ mod tests {
             assert!(ok(json!({"color_map": path})).is_err(), "{path}");
         }
         assert!(ok(json!({"class": "Material"})).is_err());
+    }
+
+    #[test]
+    fn what_a_program_makes_of_a_sign_is_in_no_tile() {
+        let sha = "a".repeat(64);
+        let sign = |shape: Value| json!({"id": 1, "kind": "sign", "pos": [0, 0, 0], "rot": null, "scale": null, "shape": shape, "nodes": [], "fields": {}, "group": "", "name": ""});
+        let with = |name: &str, material: &str, shape: Value| {
+            let mut l = list();
+            l["packs"] = json!({sha.clone(): {"raw": 9, "size": 9, "shared": false}});
+            let part = json!({"node": "a_a2", "detail": 2, "material": material, "first_vertex": 0, "vertex_count": 3, "first_index": 0, "index_count": 3});
+            l["shapes"] = json!({name: {"blob": sha, "at": 0, "vertices": 3, "indices": 3, "parts": [part]}});
+            l["objects"] = json!([sign(shape)]);
+            check(l)
+        };
+        let own = format!("{AUTOMATIC_SIGNS}a");
+        with("a.dae", "iron", Value::Null).unwrap();
+        assert!(with(&own, "iron", Value::Null).unwrap_err().contains("sign"));
+        assert!(with("a.dae", &own, Value::Null).unwrap_err().contains("sign"));
+        assert!(with("a.dae", "iron", "a.dae".into()).unwrap_err().contains("model"));
+        let mut l = list();
+        l["materials"] = json!({own: {}});
+        assert!(check(l).unwrap_err().contains("sign"));
     }
 
     #[test]

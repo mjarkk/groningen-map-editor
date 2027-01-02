@@ -4,4 +4,5 @@ pub mod api;
 pub mod grid;
 pub mod old;
 pub mod province;
+pub mod signs;
 pub mod tile;

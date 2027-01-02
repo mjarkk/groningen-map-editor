@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use crate::grid::Place;
 
 /// Also another one when the format of the tiles changes: a program that does not know it stops here, instead of at the first tile.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// Of one file in the storage.
 pub const LARGEST_BLOB: u64 = 64 << 20;
 /// In one request for addresses.
@@ -403,6 +403,61 @@ pub struct ResolveFeedback {
 #[serde(deny_unknown_fields)]
 pub struct DeleteFeedback {}
 
+/// A design of signs as it is now. It is never deleted, because signs in tiles ask for it by name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignState {
+    /// Never changes.
+    pub name: String,
+    /// The first is 1.
+    pub version: u32,
+    /// A [`crate::signs::Design`]. Not read along with the list, so that one that is newer than this program does not hide the others.
+    pub design: serde_json::Value,
+    /// Who made this version, and when.
+    pub by: String,
+    pub at: u64,
+    /// Not for new signs. Those that have it still show it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AllSigns {
+    /// The clock of the server.
+    pub now: u64,
+    /// In the order of their names, also those that are retired.
+    pub signs: Vec<SignState>,
+}
+
+/// A new version of a design, or a new design.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutSign {
+    /// The version it was made from; 0 for a new design.
+    pub base: u32,
+    pub design: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireSign {
+    /// False takes it back.
+    pub retired: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignVersion {
+    pub version: u32,
+    pub design: serde_json::Value,
+    pub by: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignVersions {
+    /// Newest first.
+    pub versions: Vec<SignVersion>,
+}
+
 /// Where an agent is at work: its last picture, or the place of its last edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -461,6 +516,9 @@ pub struct Presence {
     /// Another number than before means that `/feedback` changed. 0 from a server that has none.
     #[serde(default)]
     pub feedback: u64,
+    /// The same for `/signs`.
+    #[serde(default)]
+    pub signs: u64,
     /// The clock of the server.
     pub now: u64,
     /// When the claims of everybody who has any will end. This moves on while their agents work, without a change of `changed`.

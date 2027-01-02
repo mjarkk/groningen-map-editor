@@ -75,6 +75,22 @@ lane share one.
 - A road without a `key` gets one that no other has.
 - Look with `look` and `show: ["roads"]`: a red bar shows where one stops.
 
+## Signs
+
+Street names, traffic signs, direction signs and the like are objects of the kind `sign`. Such a sign names a design and has its own text, number or direction; the program makes the
+model. All tiles share the designs.
+
+- Use one before you make a model or a picture for a sign. `signs` with `do: "list"` has the designs and what each takes; `do: "draw"` shows one with your values.
+- Place it with `edit`: `{"do": "add", "kind": "sign", "pos": [x, y, z], "aim": [0, -1, 0], "fields": {"design": "street-name", "values": {"street": "Herestraat"}}}`. `aim` goes
+  towards who reads it: [0, -1, 0] for who goes north.
+- On posts of its own, `pos` is on the ground. On a wall or a pole that is there already, give `"posts": "none"`; `pos` is then the middle of the back of the sheet.
+- Write, aim and place it as it is in reality: the text of the sign in the street, on the side of the road where it stands. When you do not know that, place none.
+- No design fits? Make one in a general form: one for all street names, with the name as an input, and not one for each street. The same goes for numbers, places and directions.
+- A changed design changes all signs that have it, in the whole map, at once. So correct a design of somebody else only where it is wrong for all of them. For one sign that differs, make
+  an input or another design.
+- Do not replace signs that are models already, unless your person asks for it.
+- Look at the result with `look` from where one reads it, and run `check`: it names signs without a known design, values that do not fit and signs that are there twice.
+
 ## Keep the map light
 
 Everybody downloads the map, and the card has to hold it.

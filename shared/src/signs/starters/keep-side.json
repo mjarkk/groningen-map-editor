@@ -1,0 +1,17 @@
+{
+  "title": "Keep to this side (D2)",
+  "group": "Which way to drive",
+  "size": [600, 600],
+  "depth": 20,
+  "sheet": {"shape": "ellipse"},
+  "color": "#005b8c",
+  "mirrored_by": "to",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "inputs": [
+    {"name": "to", "title": "Pass on the", "takes": {"kind": "side", "default": "right"}}
+  ],
+  "layers": [
+    {"area": [9, 9, 582, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}, "line": 9}},
+    {"area": [70, 70, 460, 460], "color": "#ffffff", "draw": {"kind": "arrow", "turn": 135, "shaft": 0.24}}
+  ]
+}

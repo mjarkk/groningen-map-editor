@@ -64,6 +64,11 @@ impl Library {
         self.root.join("server.json")
     }
 
+    /// The designs of signs as the server last gave them, so that signs show without it.
+    pub fn signs(&self) -> PathBuf {
+        self.root.join("signs.json")
+    }
+
     /// For a new version of the program, while it is being fetched.
     pub fn update(&self) -> PathBuf {
         self.root.join("update")

@@ -15,6 +15,7 @@ pub mod page;
 pub mod people;
 pub mod presence;
 pub mod sign;
+pub mod signs;
 pub mod storage;
 pub mod tidy;
 pub mod tiles;

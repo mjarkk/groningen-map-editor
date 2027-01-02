@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use shared::api::{
-    AllFeedback, Blob, Claim, ClaimTiles, Claims, DeleteFeedback, Download, Downloads, Failure, Feedback, MOST_BLOBS, Me,
-    NewFeedback, PROTOCOL, Presence, Present, Publish, Published, ReleaseTiles, Released, ResolveFeedback, Sha, TileState,
+    AllFeedback, AllSigns, Blob, Claim, ClaimTiles, Claims, DeleteFeedback, Download, Downloads, Failure, Feedback, MOST_BLOBS, Me,
+    NewFeedback, PROTOCOL, Presence, Present, Publish, Published, PutSign, ReleaseTiles, Released, ResolveFeedback, RetireSign, Sha, SignState, SignVersions, TileState,
     Tiles, Upload, Uploads, Versions, WantDownloads, WantUploads,
 };
 use shared::grid::Place;
@@ -113,12 +113,17 @@ impl Server {
     }
 
     fn ask<T: DeserializeOwned>(&self, path: &str, body: Option<&impl Serialize>) -> Result<T> {
+        self.ask_by(path, body, false)
+    }
+
+    fn ask_by<T: DeserializeOwned>(&self, path: &str, body: Option<&impl Serialize>, put: bool) -> Result<T> {
         let url = format!("{}/api/v1{path}", self.access.url);
         let token = format!("Bearer {}", self.access.token);
         let sent = match body {
             None => self.agent.get(&url).header("authorization", &token).call(),
             Some(b) => {
-                let ask = self.agent.post(&url).header("authorization", &token);
+                let ask = if put { self.agent.put(&url) } else { self.agent.post(&url) };
+                let ask = ask.header("authorization", &token);
                 ask.header("content-type", "application/json")
                     .send(&serde_json::to_vec(b)?[..])
             }
@@ -219,6 +224,22 @@ impl Server {
     pub fn delete_feedback(&self, id: u64) -> Result<()> {
         let done = self.ask(&format!("/feedback/{id}/delete"), Some(&DeleteFeedback {}));
         done.map(|_: serde_json::Value| ())
+    }
+
+    pub fn signs(&self) -> Result<AllSigns> {
+        self.get("/signs")
+    }
+
+    pub fn sign_versions(&self, name: &str) -> Result<SignVersions> {
+        self.get(&format!("/signs/{name}/versions"))
+    }
+
+    pub fn put_sign(&self, name: &str, new: &PutSign) -> Result<SignState> {
+        self.ask_by(&format!("/signs/{name}"), Some(new), true)
+    }
+
+    pub fn retire_sign(&self, name: &str, retired: bool) -> Result<SignState> {
+        self.ask(&format!("/signs/{name}/retire"), Some(&RetireSign { retired }))
     }
 
     /// Fetches what is not here yet.

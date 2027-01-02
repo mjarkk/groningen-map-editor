@@ -27,6 +27,7 @@ gpui = "0.3.0"
 gpui-component = "1.1.0"
 gpui-kit-assets = "1.1.0"
 gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland"] }
+i_overlay = "9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jpeg-encoder = "0.6"
 lz4_flex = "0.11"

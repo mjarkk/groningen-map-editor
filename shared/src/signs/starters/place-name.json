@@ -1,0 +1,18 @@
+{
+  "title": "Place name (H1)",
+  "about": "At the edge of a built-up area.",
+  "group": "Street names",
+  "size": [940, 340],
+  "grow": 2000,
+  "depth": 20,
+  "sheet": {"shape": "rect", "radius": 20},
+  "color": "#005b8c",
+  "posts": {"count": 2, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "inputs": [
+    {"name": "place", "title": "Place", "takes": {"kind": "text", "default": "Groningen"}}
+  ],
+  "layers": [
+    {"area": [12, 12, 916, 316], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 14}, "line": 10}},
+    {"area": [60, 60, 820, 220], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{place}", "height": 140}}
+  ]
+}

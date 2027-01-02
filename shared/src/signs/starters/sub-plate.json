@@ -1,0 +1,20 @@
+{
+  "title": "Text below another sign",
+  "about": "Such as uitgezonderd fietsers. Hang it without posts, or give the height, below the sign that it is about.",
+  "group": "Information",
+  "size": [600, 200],
+  "depth": 20,
+  "sheet": {"shape": "rect", "radius": 12},
+  "color": "#ffffff",
+  "inputs": [
+    {"name": "lines", "title": "Lines", "takes": {"kind": "choice", "default": "1", "options": ["1", "2"]}},
+    {"name": "text", "title": "Text", "takes": {"kind": "text", "default": "uitgezonderd"}},
+    {"name": "second", "title": "Second line", "takes": {"kind": "text", "default": ""}}
+  ],
+  "layers": [
+    {"area": [8, 8, 584, 184], "color": "#1a1a1a", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 8}, "line": 5}},
+    {"area": [30, 20, 540, 160], "when": {"input": "lines", "is": ["1"]}, "color": "#1a1a1a", "draw": {"kind": "text", "text": "{text}", "height": 70}},
+    {"area": [30, 20, 540, 80], "when": {"input": "lines", "is": ["2"]}, "color": "#1a1a1a", "draw": {"kind": "text", "text": "{text}", "height": 52}},
+    {"area": [30, 100, 540, 80], "when": {"input": "lines", "is": ["2"]}, "color": "#1a1a1a", "draw": {"kind": "text", "text": "{second}", "height": 52}}
+  ]
+}
