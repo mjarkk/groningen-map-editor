@@ -3,12 +3,12 @@
   "group": "Information",
   "size": [400, 600],
   "depth": 20,
-  "sheet": {"shape": "rect", "radius": 20},
-  "color": "#005b8c",
+  "sheet": {"shape": "rect", "radius": 30},
+  "color": "#0e518d",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "layers": [
-    {"area": [9, 9, 382, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 12}, "line": 9}},
-    {"area": [182, 140, 36, 390], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect"}}},
-    {"area": [128, 80, 144, 68], "color": "#bb1e10", "draw": {"kind": "shape", "shape": {"shape": "rect"}}}
+    {"area": [9, 9, 382, 582], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 32}, "line": 13.5}},
+    {"area": [183, 154, 34, 378], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect"}}},
+    {"area": [128.5, 83, 143, 73], "color": "#c1121c", "draw": {"kind": "shape", "shape": {"shape": "rect"}}}
   ]
 }

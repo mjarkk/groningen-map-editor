@@ -6,15 +6,15 @@
   "grow": 1400,
   "depth": 20,
   "sheet": {"shape": "rect", "radius": 16},
-  "color": "#005b8c",
+  "color": "#0e518d",
   "posts": {"count": 2, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "place", "title": "Place", "takes": {"kind": "text", "default": "Centrum"}},
     {"name": "way", "title": "Direction", "takes": {"kind": "turn", "default": 0}}
   ],
   "layers": [
-    {"area": [8, 8, 984, 234], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 10}, "line": 8}},
-    {"area": [35, 40, 170, 170], "color": "#ffffff", "draw": {"kind": "arrow", "turn": "way", "shaft": 0.2}},
-    {"area": [240, 0, 710, 250], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{place}", "height": 90, "align": "left"}}
+    {"area": [8, 8, 984, 234], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 10}, "line": 8}},
+    {"area": [35, 40, 170, 170], "color": "#f7fbf5", "draw": {"kind": "arrow", "turn": "way", "shaft": 0.2}},
+    {"area": [240, 0, 710, 250], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "text", "text": "{place}", "height": 90, "align": "left"}}
   ]
 }

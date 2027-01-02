@@ -3,19 +3,19 @@
   "group": "Speed",
   "size": [530, 670],
   "depth": 20,
-  "sheet": {"shape": "rect", "radius": 24},
-  "color": "#ffffff",
+  "sheet": {"shape": "rect", "radius": 36},
+  "color": "#f7fbf5",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "speed", "title": "Speed in km/h", "takes": {"kind": "choice", "default": "30", "options": ["5", "10", "15", "20", "30", "40", "50", "60", "70", "80", "90", "100", "110", "120", "130"]}}
   ],
   "layers": [
-    {"area": [65, 45, 400, 90], "color": "#1a1a1a", "draw": {"kind": "text", "text": "ZONE", "height": 62, "font": "bold"}},
-    {"area": [65, 190, 400, 400], "color": "#8a8a8a", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
-    {"area": [117, 242, 296, 296], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
-    {"area": [142, 290, 246, 200], "color": "#8a8a8a", "draw": {"kind": "text", "text": "{speed}", "height": 136, "font": "bold"}},
-    {"area": [0, 0, 530, 670], "color": "#1a1a1a", "draw": {"kind": "path", "view": [530, 670], "d": "M0 636L0 610L530 -60L530 -34ZM0 683L0 657L530 -13L530 13ZM0 730L0 704L530 34L530 60Z"}},
-    {"area": [0, 0, 530, 670], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 24}, "line": 12}},
-    {"area": [12, 12, 506, 646], "color": "#1a1a1a", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 16}, "line": 8}}
+    {"area": [65, 45, 400, 80], "color": "#8f9695", "draw": {"kind": "text", "text": "ZONE", "height": 54, "font": "bold"}},
+    {"area": [72, 154, 386, 386], "color": "#8f9695", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
+    {"area": [122, 204, 286, 286], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
+    {"area": [140, 247, 250, 200], "color": "#51575b", "draw": {"kind": "text", "text": "{speed}", "height": 137, "font": "bold"}},
+    {"area": [0, 0, 530, 670], "color": "#2a2d2f", "draw": {"kind": "path", "view": [240, 300], "d": "M-12.45 300.84L230.76 -20.13L234.71 -17.14L-8.5 303.83ZM-7.36 313.51L243.04 -16.59L246.99 -13.59L-3.41 316.51ZM4.96 317.17L248.5 -4.12L252.45 -1.13L8.91 320.16Z"}},
+    {"area": [0, 0, 530, 670], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 36}, "line": 16}},
+    {"area": [15, 15, 500, 640], "color": "#2a2d2f", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 34}, "line": 11}}
   ]
 }

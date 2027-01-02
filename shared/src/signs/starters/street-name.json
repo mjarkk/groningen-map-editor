@@ -5,13 +5,13 @@
   "size": [500, 150],
   "grow": 1500,
   "depth": 5,
-  "sheet": {"shape": "rect", "radius": 8},
-  "color": "#005b8c",
+  "sheet": {"shape": "rect", "radius": 12},
+  "color": "#0e518d",
   "inputs": [
     {"name": "street", "title": "Street", "takes": {"kind": "text", "default": "Herestraat"}}
   ],
   "layers": [
-    {"area": [6, 6, 488, 138], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 6}, "line": 5}},
-    {"area": [32, 20, 436, 110], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{street}", "height": 60, "font": "bold"}}
+    {"area": [7, 7, 486, 136], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 10}, "line": 7}},
+    {"area": [34, 20, 432, 110], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "text", "text": "{street}", "height": 62, "font": "bold"}}
   ]
 }

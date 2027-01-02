@@ -4,14 +4,14 @@
   "group": "Which way to drive",
   "size": [600, 600],
   "depth": 20,
-  "sheet": {"shape": "rect", "radius": 20},
-  "color": "#005b8c",
+  "sheet": {"shape": "rect", "radius": 30},
+  "color": "#0e518d",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "way", "title": "Direction", "takes": {"kind": "turn", "default": 0}}
   ],
   "layers": [
-    {"area": [9, 9, 582, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 12}, "line": 9}},
-    {"area": [75, 75, 450, 450], "color": "#ffffff", "draw": {"kind": "arrow", "turn": "way", "shaft": 0.24}}
+    {"area": [14, 14, 572, 572], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 30}, "line": 15}},
+    {"area": [0, 0, 600, 600], "color": "#f7fbf5", "draw": {"kind": "path", "view": [600, 600], "d": "M345.25 510.83V342.89l106.23 24.72c25.72 10.16 45.96 -3.14 31.43 -27.97L320.84 106.83c-14.66 -20.81 -27.02 -20.81 -41.68 0L117.09 339.63c-14.52 24.84 5.72 38.14 31.43 27.97l106.23 -24.72v167.94z", "turn": "way"}}
   ]
 }

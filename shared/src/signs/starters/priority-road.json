@@ -3,11 +3,11 @@
   "group": "Priority",
   "size": [848, 848],
   "depth": 20,
-  "sheet": {"shape": "diamond", "radius": 40},
-  "color": "#ffffff",
+  "sheet": {"shape": "diamond", "radius": 36},
+  "color": "#2a2d2f",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "layers": [
-    {"area": [8, 8, 832, 832], "color": "#1a1a1a", "draw": {"kind": "shape", "shape": {"shape": "diamond", "radius": 36}, "line": 6}},
-    {"area": [124, 124, 600, 600], "color": "#f7b500", "draw": {"kind": "shape", "shape": {"shape": "diamond", "radius": 16}}}
+    {"area": [24, 24, 800, 800], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "diamond", "radius": 24}}},
+    {"area": [147, 147, 554, 554], "color": "#f0ca00", "draw": {"kind": "shape", "shape": {"shape": "diamond"}}}
   ]
 }

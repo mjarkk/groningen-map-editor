@@ -4,11 +4,11 @@
   "size": [600, 600],
   "depth": 20,
   "sheet": {"shape": "ellipse"},
-  "color": "#bb1e10",
+  "color": "#c1121c",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "layers": [
-    {"area": [78, 78, 444, 444], "color": "#005b8c", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
-    {"area": [0, 0, 600, 600], "color": "#bb1e10", "draw": {"kind": "path", "view": [600, 600], "d": "M88 126L126 88L512 474L474 512Z"}},
-    {"area": [0, 0, 600, 600], "color": "#bb1e10", "draw": {"kind": "path", "view": [600, 600], "d": "M474 88L512 126L126 512L88 474Z"}}
+    {"area": [78, 78, 444, 444], "color": "#0e518d", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
+    {"area": [0, 0, 600, 600], "color": "#c1121c", "draw": {"kind": "path", "view": [300, 300], "d": "M237.9 49.65L51.73 235.83L64.75 248.84L250.92 62.71L237.9 49.65"}},
+    {"area": [0, 0, 600, 600], "color": "#c1121c", "draw": {"kind": "path", "view": [300, 300], "d": "M250.92 235.83L64.75 49.65L51.73 62.71L237.9 248.84L250.92 235.83"}}
   ]
 }

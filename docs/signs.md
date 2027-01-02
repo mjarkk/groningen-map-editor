@@ -66,12 +66,12 @@ right. A colour is `#rrggbb` in small letters. Unknown fields are refused. What 
 | `group`? | The heading that it is listed under |
 | `size` | Width and height of the sheet, each 20 to 20,000 |
 | `grow`? | So much wider the sheet becomes at most, see below. 0 when left out |
-| `depth`? | Thickness of the sheet, 1 to 500. 3 when left out |
+| `depth`? | Thickness of the sheet, 1 to 500. 3 when left out. From 10 on, a sheet with a plain back has folded edges and rails |
 | `sheet` | Its outline: a shape in a box of `size` |
 | `color` | Of its front |
 | `back`? | `plain`, bare metal, as when it is left out; or `same` |
 | `mirrored_by`? | Name of an input that takes a side |
-| `posts`? | `count` 1 (in the middle) or 2 (near the sides), `height` from the ground to the lower edge of the sheet, `width` of a post, `color`. Without it, the sign hangs on something |
+| `posts`? | `count` 1 (in the middle) or 2 (near the sides), `height` from the ground to the lower edge of the sheet, `width` of a post, `color`. They stand behind the sheet; with `back: same` they would hide what that shows, so there the sheet stands on top of them. Without `posts`, the sign hangs on something |
 | `inputs`? | At most 16 |
 | `layers` | At most 64. Each lies over those before it, and nothing shows outside the sheet |
 
@@ -164,6 +164,12 @@ Letters are [Overpass](https://github.com/RedHatOfficial/Overpass), under the SI
 signs (ANWB-Ee and ANWB-Uu) once were; those themselves are not free. In the program it is without what signs do not need: it has Latin letters with all accents of western and
 central Europe. Another character shows as a box.
 
+## What a program adds
+
+The editor makes more than the sheet from close by, all of it from the sheet and the posts, so a design says nothing about it: folded edges, one or two rails behind the sheet, clamps with
+bolts around each post, and a cap on it. With `back: same` the sheet stands in a holder that covers at most 5 mm of its lower edge: keep a margin of 6 mm there. Do not draw bolts or posts in a
+design.
+
 ## The designs that a server begins with
 
 Everything about these can be changed on the server, and a program that is newer does not change them there.
@@ -172,15 +178,17 @@ What is known:
 
 - Sizes of traffic signs: NEN 3381, as given in the *Handboek Verkeersborden* of Rijkswaterstaat (1994). Type I, for roads up to 50 km/h: round 600, triangle 700 along a side, square
   600, rectangle 400 x 600, octagon 700. Smaller ones, type 0 (round and square 400), are common on cycle paths: make a second design for those.
-- What the signs look like: the same book. The symbols were drawn anew for this program after it, and are simpler.
+- What the traffic signs look like: the same book. Their symbols, borders and proportions are those of the drawings at Wikimedia Commons, `Nederlands verkeersbord <code>.svg`, which are
+  in the public domain: A1, B1, B3 to B7, C1 to C3, D1, D2, E1, E2, E4, G7, G11, G12a, H1, L2, L3b and L8. Take these for a new one as well, as a `path` with the `viewBox` as its `view`.
+- Colours: `#0e518d` blue, `#c1121c` red, `#f0ca00` yellow, `#f7fbf5` white and `#2a2d2f` black, as in those drawings. Use the same, so that signs beside each other match.
 - Posts: 2.20 m below the sheet within a town, from a table of a supplier of signs. 1.20 m is enough on a traffic island.
-- Street names: 150 high with capitals of 60, and RAL 5017 (`#005b8c`), from the rules that the city of Amersfoort has for its signs.
+- Street names: 150 high with capitals of about 60, blue with a white line along the edge, from the rules that the city of Amersfoort has for its signs.
 - Place names (H1): 340 high with capitals of 140, at least 940 wide.
 
 What could not be confirmed:
 
 - What Groningen asks for its street name signs: letters, size, colour and border. Compare them with photos.
 - The sizes of direction signs for cars and for cyclists, and of the plate at a bus stop. Those in the designs are estimates, and the plate is not that of a real company.
-- The symbol of the moped (G12a), which is not in that book, and the size of a sign for a zone: 530 x 670 is what Amersfoort names beside others.
-- The colours of red and yellow: RAL 3020 and 1023 as usual for traffic signs. Reflecting foil looks lighter.
+- The size of a sign for a zone: 530 x 670 is what Amersfoort names beside others.
+- The exact colours. Reflecting foil looks lighter than paint.
 - The thickness of the sheets: 20 mm for a folded edge.

@@ -3,10 +3,10 @@
   "group": "Priority",
   "size": [700, 606],
   "depth": 20,
-  "sheet": {"shape": "triangle", "radius": 40, "down": true},
-  "color": "#bb1e10",
+  "sheet": {"shape": "triangle", "radius": 28, "down": true},
+  "color": "#c1121c",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "layers": [
-    {"area": [128, 74, 444, 384], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "triangle", "radius": 8, "down": true}}}
+    {"area": [0, 0, 700, 606], "color": "#f7fbf5", "draw": {"kind": "path", "view": [350, 300], "d": "M175.48 226.3L283.21 40.42L66.3 40.42L175.48 226.3"}}
   ]
 }

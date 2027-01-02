@@ -3,11 +3,11 @@
   "group": "Parking",
   "size": [600, 600],
   "depth": 20,
-  "sheet": {"shape": "rect", "radius": 20},
-  "color": "#005b8c",
+  "sheet": {"shape": "rect", "radius": 30},
+  "color": "#0e518d",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "layers": [
-    {"area": [9, 9, 582, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 12}, "line": 9}},
-    {"area": [100, 60, 400, 480], "color": "#ffffff", "draw": {"kind": "text", "text": "P", "height": 370, "font": "bold"}}
+    {"area": [14, 14, 572, 572], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 30}, "line": 15}},
+    {"area": [0, 0, 600, 600], "color": "#f7fbf5", "draw": {"kind": "path", "view": [600, 600], "d": "m301.47 288.7c67.81 0 81.56 -32.98 81.56 -59.1 0 -27.99 -10.96 -61.1 -81.56 -61.1H226.49V288.7ZM226.49 516.43H147.42V91.02h180.56c85.84 0 135.22 58.76 135.22 136.27 0 66.94 -41.02 135.68 -134.8 135.68H226.49Z"}}
   ]
 }
