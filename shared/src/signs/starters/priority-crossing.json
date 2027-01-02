@@ -1,0 +1,19 @@
+{
+  "title": "Crossing with priority (B3, B4, B5)",
+  "about": "The roads from the sides must give way.",
+  "group": "Priority",
+  "size": [700, 606],
+  "depth": 20,
+  "sheet": {"shape": "triangle", "radius": 40},
+  "color": "#bb1e10",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "inputs": [
+    {"name": "sides", "title": "Roads from", "takes": {"kind": "choice", "default": "both", "options": ["both", "left", "right"]}}
+  ],
+  "layers": [
+    {"area": [128, 148, 444, 384], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "triangle", "radius": 8}}},
+    {"area": [50, 0, 600, 606], "color": "#1a1a1a", "draw": {"kind": "path", "view": [600, 606], "d": "M275 480L275 290L300 250L325 290L325 480L300 462Z"}},
+    {"area": [50, 0, 600, 606], "when": {"input": "sides", "is": ["both", "left"]}, "color": "#1a1a1a", "draw": {"kind": "path", "view": [600, 606], "d": "M185 352L277 352L277 378L185 378Z"}},
+    {"area": [50, 0, 600, 606], "when": {"input": "sides", "is": ["both", "right"]}, "color": "#1a1a1a", "draw": {"kind": "path", "view": [600, 606], "d": "M323 352L415 352L415 378L323 378Z"}}
+  ]
+}

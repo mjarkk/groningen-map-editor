@@ -698,6 +698,11 @@ fn divide_object(
                 ..o.clone()
             }])
         }
+        // Its model is none of the map.
+        (Kind::Sign, _) => plain(vec![Object {
+            tile: Some(Place::At(buildings.tile_of(DVec2::new(o.pos[0], o.pos[1])))),
+            ..o.clone()
+        }]),
         (Kind::Road, _) if o.nodes.len() > 1 => plain(divide_road(o)),
         (Kind::Water, _) => {
             let mut boxes = vec![];
@@ -809,7 +814,7 @@ pub fn divide(w: &World, dir: &Path, buildings: &Buildings) -> Result<(World, Di
         let quoted = format!("\"{}\"", m.name);
         out.objects
             .values()
-            .any(|o| o.shape.is_none() && o.extra.contains(&quoted))
+            .any(|o| o.shape.is_none() && o.kind != Kind::Sign && o.extra.contains(&quoted))
     };
     let kept = w
         .materials

@@ -7,6 +7,7 @@ use super::parts::{PartFacts, level_bytes};
 use super::{Camera, MESH_QUALITY, Mode, SCREEN_HEIGHT, View};
 use crate::cells::{Ball, Cells, Spot};
 use crate::model::{self, COLLISION_DETAIL, Material, Object, Shape, World};
+use crate::signs;
 
 /// An object with a shape. Its place among the others stays the same until it changes.
 pub struct Placed {
@@ -78,6 +79,10 @@ pub struct Scene {
     pub rev: u64,
     /// `World::moves` as of the last time; None when the world was never looked at.
     moves: Option<u64>,
+    /// `Signs::looks` as of then.
+    looks: u64,
+    /// Models of signs that are in `kinds` with their levels.
+    signs: Vec<(Arc<str>, u32)>,
     placed: Vec<Option<Placed>>,
     /// Places in that list that are free.
     free: Vec<u32>,
@@ -151,7 +156,8 @@ pub fn planes(clip: &Mat4) -> [Vec4; 6] {
 
 /// The material as the world has it, or one that shows that it is not there.
 fn material(world: &World, name: &str) -> Arc<Material> {
-    world.materials.get(name).cloned().unwrap_or_else(|| {
+    let own = || signs::material(name).map(Arc::new);
+    world.materials.get(name).cloned().or_else(own).unwrap_or_else(|| {
         Arc::new(Material {
             name: name.to_owned(),
             color: [1.0, 0.0, 1.0, 1.0],
@@ -171,7 +177,7 @@ impl Scene {
 
     /// Is this still what the world looks like?
     pub fn is_of(&self, world: &World) -> bool {
-        (self.rev, self.moves) == (world.rev, Some(world.moves))
+        (self.rev, self.moves, self.looks) == (world.rev, Some(world.moves), world.signs.looks())
     }
 
     /// Brings the lists up to date. Only what changed since the last time is worked out: an edit is a few objects of some hundred
@@ -235,6 +241,9 @@ impl Scene {
             let theirs = self.placed.iter().flatten().filter(|p| other.contains(&p.kind));
             objects.extend(theirs.map(|p| p.id));
         }
+        if self.looks != world.signs.looks() {
+            objects.extend(world.signs.ids());
+        }
         objects.sort_unstable();
         objects.dedup();
         for id in objects {
@@ -243,8 +252,23 @@ impl Scene {
                 self.place(world, o);
             }
         }
+        self.let_signs_go(world);
         self.cells.tighten();
-        (self.rev, self.moves) = (world.rev, Some(world.moves));
+        (self.rev, self.moves, self.looks) = (world.rev, Some(world.moves), world.signs.looks());
+    }
+
+    /// Each text makes another model, so those that no sign has any more do not stay.
+    fn let_signs_go(&mut self, world: &World) {
+        let (kinds, gone) = (&mut self.kinds, &mut self.gone);
+        self.signs.retain(|(name, kind)| {
+            let stays = world.signs.has(name);
+            if !stays {
+                let old = &mut kinds[*kind as usize];
+                gone.extend(old.levels.drain(..).map(|l| l.id));
+                old.shape = Arc::new(Shape::new(name.clone(), vec![], vec![], vec![], None));
+            }
+            stays
+        });
     }
 
     /// Every level has a smaller number than this.
@@ -329,19 +353,31 @@ impl Scene {
         if o.kind == model::Kind::Water {
             self.water.insert(o.id, water(o));
         }
-        let Some(name) = &o.shape else { return };
-        let Some(shape) = world.shapes.get(name) else {
-            self.missing.entry(name.clone()).or_default().push(o.id);
+        let Some(shape) = world.model_of(o) else {
+            if let Some(name) = &o.shape {
+                self.missing.entry(name.clone()).or_default().push(o.id);
+            }
             return;
         };
+        let name = &shape.name;
+        let is_sign = o.kind == model::Kind::Sign;
         let known = self.known.get(name).copied();
         let kind = known.unwrap_or_else(|| {
             let levels = self.levels_of(world, shape);
             self.kinds.push(Kind { shape: shape.clone(), levels });
             let number = self.kinds.len() as u32 - 1;
             self.known.insert(name.clone(), number);
+            if is_sign {
+                self.signs.push((name.clone(), number));
+            }
             number
         });
+        if is_sign && self.kinds[kind as usize].levels.is_empty() {
+            // It was gone for a while.
+            let levels = self.levels_of(world, shape);
+            self.kinds[kind as usize] = Kind { shape: shape.clone(), levels };
+            self.signs.push((name.clone(), kind));
+        }
         let (center, radius) = world.sphere(o);
         let details = self.kinds[kind as usize].levels.iter().map(|l| l.detail);
         let reach = match details.filter(|d| *d != COLLISION_DETAIL).min() {
@@ -461,6 +497,41 @@ mod tests {
         let mut all: Vec<_> = s.placed.iter().flatten().map(one).collect();
         all.sort_by_key(|p| p.0);
         all
+    }
+
+    #[test]
+    fn signs_are_drawn_anew_when_their_design_changes() {
+        use crate::signs::tests::{learn, state};
+        let mut world = World::default();
+        learn(&mut world, vec![state("a", 1, "#1a3c8c"), state("b", 1, "#1a3c8c")]);
+        let sign = |id: u64, design: &str| {
+            let fields = serde_json::json!({"design": design}).to_string();
+            let o = serde_json::json!({"id": id, "kind": "sign", "group": "g", "name": "", "pos": [id, 0, 0], "rot": null, "scale": null, "shape": null,
+                "nodes": [], "extra": fields, "rev": 0, "by": "a", "why": "", "at": 0});
+            (id, Some(serde_json::from_value::<Object>(o).unwrap()))
+        };
+        world.commit("a", "", Draft { objects: vec![sign(1, "a"), sign(2, "a"), sign(3, "b")], ..Default::default() });
+        let mut scene = Scene::of(&world);
+        let drawn = |s: &Scene| s.kinds.iter().filter(|k| !k.levels.is_empty()).count();
+        assert_eq!((list(&scene).len(), drawn(&scene)), (3, 2));
+        assert!(scene.surfaces.iter().any(|s| s.material.name.ends_with("#1a3c8c")) && scene.textures.is_empty());
+
+        let first: Vec<Arc<str>> = scene.kinds.iter().map(|k| k.shape.name.clone()).collect();
+        learn(&mut world, vec![state("a", 2, "#0a7c3c"), state("b", 1, "#1a3c8c")]);
+        assert!(!scene.is_of(&world));
+        scene.follow(&world);
+        assert!(scene.is_of(&world));
+        assert_eq!(list(&scene), list(&Scene::of(&world)));
+        assert!(drawn(&scene) == 2 && !scene.take_gone().is_empty(), "the model of before leaves the card");
+        assert!(list(&scene)[0].1 != first[0] && list(&scene)[2].1 == first[1]);
+
+        // Back to what it was, and then nothing.
+        learn(&mut world, vec![state("a", 1, "#1a3c8c"), state("b", 1, "#1a3c8c")]);
+        scene.follow(&world);
+        assert!(list(&scene)[0].1 == first[0] && list(&scene) == list(&Scene::of(&world)) && drawn(&scene) == 2);
+        world.commit("a", "", Draft { objects: vec![(1, None), (2, None), (3, None)], ..Default::default() });
+        scene.follow(&world);
+        assert!(list(&scene).is_empty() && drawn(&scene) == 0);
     }
 
     #[test]

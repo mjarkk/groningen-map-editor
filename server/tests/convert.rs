@@ -32,6 +32,30 @@ fn old(tile: &str, fields: Value, pack: &[u8]) -> Vec<u8> {
     zstd::encode_all(list.to_string().as_bytes(), 9).unwrap()
 }
 
+/// As an editor wrote it that knew `format`, which already had the names of now: a road, and the post in `pack`.
+fn later(format: &str, tile: &str, kind: &str, fields: Value, pack: &[u8]) -> Vec<u8> {
+    let list = json!({
+        "format": format,
+        "tile": tile,
+        "outline": null,
+        "packs": {blob(pack).sha256.as_str(): {"size": pack.len(), "raw": 100}},
+        "objects": [
+            {"id": 1, "kind": "model", "group": "posts", "pos": [1.5, 2.0, 0.0], "shape": "art/post.dae", "fields": {"collision": "none"}},
+            {"id": 2, "kind": kind, "pos": [5.0, 2.0, 0.1], "fields": fields}
+        ],
+        "shapes": {"art/post.dae": {"blob": blob(pack).sha256, "at": 0, "vertices": 4, "indices": 6, "parts": [], "script": null}},
+        "materials": {},
+        "files": {},
+        "loose": {},
+    });
+    zstd::encode_all(list.to_string().as_bytes(), 9).unwrap()
+}
+
+/// One of the last format before this one, with what was new in that.
+fn third(tile: &str) -> Vec<u8> {
+    later("groningen-tile-3", tile, "signal", json!({"signal": "a", "stop": [1.0, 2.0, 3.0]}), b"pack")
+}
+
 fn good(tile: &str) -> Vec<u8> {
     old(tile, json!({"collisionType": "None", "decalType": "None"}), b"pack")
 }
@@ -128,6 +152,69 @@ async fn a_tile_waits_locked_and_goes_on_after_its_conversion() {
     convert::once(&bench.app).await.unwrap();
     let again = [bench.tile(A).await.unwrap().version, bench.tile("base").await.unwrap().version];
     assert_eq!(again, [3, 2], "again changes nothing");
+}
+
+#[tokio::test]
+async fn tiles_of_every_format_of_before_become_current() {
+    let bench = Bench::new();
+    let kim = bench.person("kim", Role::Member).await;
+    bench.claim(&kim, &[A]).await.good::<Claims>();
+    let second = later("groningen-tile-2", B, "road", json!({"one_way": true}), b"pack");
+    for (tile, list) in [(A, third(A)), (B, second), (C, good(C)), ("base", third("base"))] {
+        put_old(&bench.app, tile, 1, "kim", &list).await;
+    }
+    for t in bench.tiles().await.tiles {
+        assert!(t.unconverted, "{} waits", t.id);
+    }
+    // Locked, also for who has it claimed.
+    bench.store(&kim, &[&list("new"), &third(A)]).await;
+    for list in [list("new"), third(A)] {
+        bench.publish(&kim, &[(A, 1, &list)]).await.refused(403, "not_allowed");
+    }
+    bench.claim(&kim, &[B]).await.refused(403, "not_allowed");
+
+    assert_eq!(convert::once(&bench.app).await.unwrap(), 0);
+    for (tile, kinds) in [(A, vec!["model", "signal"]), (B, vec!["model", "road"]), (C, vec!["model"]), ("base", vec!["model", "signal"])] {
+        let after = bench.tile(tile).await.unwrap();
+        assert_eq!((after.version, after.converted_from, after.unconverted, after.problem), (2, Some(1), false, None), "{tile}");
+        let text = stored(&bench, &after.manifest.unwrap().sha256);
+        let new = Manifest::read(&text, tile.parse().unwrap()).unwrap();
+        assert_eq!(new.objects.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), kinds);
+        assert_eq!(serde_json::to_vec(&new).unwrap(), text, "an editor writes the same");
+        assert!(new.packs.contains_key(&blob(b"pack").sha256));
+        let files = bench.app.change(move |tx, _| {
+            let text = "SELECT COUNT(*) FROM version_blobs WHERE tile = ?1 AND version = 2 AND sha256 IN
+                (SELECT ?2 UNION SELECT manifest FROM versions WHERE tile = ?1 AND version = 2)";
+            Ok(tx.query_row(text, [tile, blob(b"pack").sha256.as_str()], |r| r.get::<_, u32>(0))?)
+        });
+        assert_eq!(files.await.unwrap(), 2, "{tile} keeps its pack");
+    }
+    assert_eq!(bench.tile(A).await.unwrap().claim.unwrap().by, "kim");
+
+    // An editor of before cannot bring the format back.
+    let refused = bench.publish(&kim, &[(A, 2, &third(A))]).await.refused(400, "bad_request");
+    assert!(refused["error"].as_str().unwrap().contains("Update the editor"), "{refused}");
+    bench.publish(&kim, &[(A, 2, &list("new"))]).await.good::<Published>();
+    // And what was the current version then comes back converted.
+    let wish = json!({"tile": A, "version": 1});
+    let restored: Restored = bench.post(OWNER, "/restore", wish).await.good();
+    assert_eq!((restored.tile.version, restored.tile.unconverted), (4, false));
+    let all: Versions = bench.get(OWNER, &format!("/tiles/{A}/versions")).await.good();
+    let second = all.versions.into_iter().find(|v| v.version == 2).unwrap();
+    assert_eq!(restored.tile.manifest, Some(second.manifest), "the same content is the same file");
+}
+
+#[tokio::test]
+async fn what_its_format_did_not_have_yet_locks_a_tile() {
+    let bench = Bench::new();
+    let sign = json!({"design": "street-name"});
+    put_old(&bench.app, A, 1, "kim", &later("groningen-tile-3", A, "sign", sign.clone(), b"pack")).await;
+    put_old(&bench.app, B, 1, "kim", &later("groningen-tile-5", B, "sign", sign.clone(), b"pack")).await;
+    put_old(&bench.app, C, 1, "kim", &later(FORMAT, C, "sign", sign, b"pack")).await;
+    convert::once(&bench.app).await.unwrap();
+    let tiles = bench.tiles().await.tiles;
+    let state: Vec<_> = tiles.iter().map(|t| (t.version, t.unconverted, t.problem.is_some())).collect();
+    assert_eq!(state, [(1, true, true), (1, true, true), (1, false, false)]);
 }
 
 #[tokio::test]
@@ -243,6 +330,7 @@ async fn a_version_of_before_comes_back_converted() {
 async fn checking_changes_nothing() {
     let bench = Bench::new();
     put_old(&bench.app, A, 1, "kim", &good(A)).await;
+    put_old(&bench.app, C, 1, "kim", &third(C)).await;
     let (folder, before) = (bench.folder.path().to_owned(), bench.tiles().await.tiles);
     let files = || walk(&folder.join("blobs"));
     let had = files();

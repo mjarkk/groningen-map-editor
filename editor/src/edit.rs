@@ -17,6 +17,7 @@ use crate::geom::{Caster, inside};
 use crate::labels;
 use crate::lights;
 use crate::signals::{self, OWN_FIELDS};
+use crate::signs;
 use crate::model::{COLLISION_DETAIL, Draft, Kind, Object, Part, Shape, World, bounds, now};
 
 fn kinds(_: &mut SchemaGenerator) -> Schema {
@@ -49,6 +50,10 @@ pub struct Filter {
     pub label: Option<String>,
     /// Name of the material the shape must have.
     pub material: Option<String>,
+    /// Part of the name of the design of a sign, e.g. "street-name".
+    pub design: Option<String>,
+    /// Part of a text on a sign, such as a street name.
+    pub text: Option<String>,
     /// Agent that changed it last.
     pub by: Option<String>,
     /// Changed after this change number.
@@ -70,6 +75,8 @@ impl Filter {
             && self.group.is_none()
             && self.label.is_none()
             && self.material.is_none()
+            && self.design.is_none()
+            && self.text.is_none()
             && self.by.is_none()
             && self.since.is_none()
     }
@@ -106,6 +113,8 @@ impl Filter {
                 && has(&self.shape, o.shape.as_deref().unwrap_or(""))
                 && has(&self.name, &o.name)
                 && has(&self.group, &o.group)
+                && (self.design.is_none() && self.text.is_none()
+                    || signs::of(o).is_some_and(|s| has(&self.design, &s.design) && self.text.as_ref().is_none_or(|t| s.says(t))))
                 && self.near.zip(self.radius).is_none_or(|(n, r)| {
                     let p = at();
                     (p[0] - n[0]).hypot(p[1] - n[1]) <= r
@@ -191,6 +200,7 @@ pub struct Op {
     pub yaw: Option<f64>,
     /// The direction in which a spot_light shines or a signal faces, [x, y, z]: [0, 0, -1] is straight down, which a new one does by itself. How wide it
     /// shines and how far are `fields`: outer_angle and inner_angle (the brightest part) in degrees from edge to edge, range in metres.
+    /// For a sign: towards who reads it, so [0, -1, 0] for who goes north.
     pub aim: Option<[f64; 3]>,
     /// Turn by this many degrees, keeping a tilt.
     pub turn: Option<f64>,
@@ -202,6 +212,9 @@ pub struct Op {
     /// Centre line of a road: [[x, y, z, width], ...].
     pub nodes: Option<Vec<[f64; 4]>>,
     /// Other fields to set, e.g. {"collision": "none"} or {"lanes_left": 1}; null removes a field. A wrong one gets the list of those there are.
+    /// A sign takes {"design": "street-name", "values": {"street": "Herestraat"}}, as the tool `signs` lists them. Values that are not named stay as
+    /// they are. With the posts of its design `pos` is on the ground; with "posts": "none" it is the middle of the back of the sheet, or with "height"
+    /// (metres, also for posts) again the ground, that far below the lower edge.
     pub fields: Option<Map<String, Value>>,
 }
 
@@ -248,6 +261,10 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
     if kind == Kind::SpotLight && like.is_none() {
         fields = serde_json::from_str(lights::LAMP)?;
     }
+    if kind == Kind::Sign {
+        // What another one shows says nothing about this one.
+        fields.clear();
+    }
     let pos = match (op.pos, op.nodes.as_ref().and_then(|n| n.first())) {
         (Some(p), _) => p,
         (None, Some(n)) => [n[0], n[1], n[2]],
@@ -258,7 +275,7 @@ fn new_object(world: &World, op: &Op) -> Result<Object> {
         rot: match kind {
             Kind::SpotLight => Some(lights::DOWN),
             // Facing south until it is aimed.
-            Kind::Signal => Some(lights::aimed([0.0, -1.0, 0.0])?),
+            Kind::Signal | Kind::Sign => Some(lights::aimed([0.0, -1.0, 0.0])?),
             _ => None,
         },
         kind,
@@ -290,6 +307,9 @@ fn folder(group: &str) -> Result<String> {
 }
 
 fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
+    if o.kind == Kind::Sign && (op.shape.is_some() || op.scale.is_some()) {
+        bail!("a sign takes no `shape` or `scale`: how it looks and how large it is follow from its design");
+    }
     if let Some(s) = &op.shape {
         let (known, _) = world
             .shapes
@@ -311,8 +331,8 @@ fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
         o.set_yaw(y);
     }
     if let Some(to) = op.aim {
-        if !matches!(o.kind, Kind::SpotLight | Kind::Signal) {
-            bail!("only a spot_light and a signal take `aim`: a point_light shines all around, and other things turn with `yaw`");
+        if !matches!(o.kind, Kind::SpotLight | Kind::Signal | Kind::Sign) {
+            bail!("only a spot_light, a signal and a sign take `aim`: a point_light shines all around, and other things turn with `yaw`");
         }
         if op.yaw.is_some() {
             bail!("give `aim` or `yaw`, not both");
@@ -353,10 +373,19 @@ fn apply(world: &World, op: &Op, o: &mut Object) -> Result<()> {
             }
             match v {
                 Value::Null => all.remove(k),
+                Value::Object(new) if o.kind == Kind::Sign && k == "values" => {
+                    signs::merge(&mut all, new);
+                    None
+                }
                 v => all.insert(k.clone(), v.clone()),
             };
         }
         o.extra = serde_json::to_string(&all)?;
+    }
+    // One that was there already can still be moved when its design is not known here.
+    let gives = |key| op.fields.as_ref().is_some_and(|f| f.contains_key(key));
+    if o.kind == Kind::Sign && (matches!(op.what, Do::Add) || ["design", "values", "height"].into_iter().any(gives)) {
+        signs::check(world.signs.designs(), &o.fields(), matches!(op.what, Do::Add) || gives("design"))?;
     }
     if o.pos
         .iter()
@@ -541,7 +570,9 @@ fn change(
 /// One line per object.
 pub fn describe(world: &World, o: &Object) -> String {
     let (c, r) = world.sphere(o);
-    let mut s = format!("{} {}", o.id, o.shape.as_deref().unwrap_or(o.kind.as_str()));
+    let sign = signs::of(o);
+    let what = sign.as_ref().map_or_else(|| o.shape.as_deref().unwrap_or(o.kind.as_str()).to_owned(), signs::title);
+    let mut s = format!("{} {what}", o.id);
     if !o.name.is_empty() {
         s += &format!(" \"{}\"", o.name);
     }
@@ -550,7 +581,10 @@ pub fn describe(world: &World, o: &Object) -> String {
         s += &format!(" (middle {:.0}, {:.0})", c.x, c.y);
     }
     let light = lights::of(o);
-    if o.rot.is_some() && light.is_none() {
+    if sign.is_some() {
+        let [x, y, z] = o.facing().to_array().map(|v| (v * 100.0).round() / 100.0 + 0.0);
+        s += &format!(" faces [{x}, {y}, {z}]");
+    } else if o.rot.is_some() && light.is_none() {
         s += &format!(" yaw {:.1}", o.yaw());
     }
     if let Some(k) = o.scale {

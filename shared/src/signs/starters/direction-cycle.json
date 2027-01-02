@@ -1,0 +1,23 @@
+{
+  "title": "Direction for cyclists",
+  "about": "Ends in a point on the side that it points to. Both sides point to the same place.",
+  "group": "Directions",
+  "size": [800, 150],
+  "grow": 1200,
+  "depth": 24,
+  "sheet": {"shape": "pointer", "tip": 75, "radius": 10},
+  "color": "#ffffff",
+  "back": "same",
+  "mirrored_by": "to",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "inputs": [
+    {"name": "place", "title": "Place", "takes": {"kind": "text", "default": "Haren"}},
+    {"name": "distance", "title": "Distance, may be empty", "takes": {"kind": "text", "default": "6"}},
+    {"name": "to", "title": "Points to the", "takes": {"kind": "side", "default": "right"}}
+  ],
+  "layers": [
+    {"area": [8, 8, 784, 134], "hold": "both", "color": "#bb1e10", "draw": {"kind": "shape", "shape": {"shape": "pointer", "tip": 70.2, "radius": 6}, "line": 8}},
+    {"area": [45, 0, 510, 150], "hold": "both", "color": "#bb1e10", "draw": {"kind": "text", "text": "{place}", "height": 58, "align": "left"}},
+    {"area": [605, 0, 120, 150], "hold": "right", "color": "#bb1e10", "draw": {"kind": "text", "text": "{distance}", "height": 58, "align": "right"}}
+  ]
+}

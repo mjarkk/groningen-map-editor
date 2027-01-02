@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use crate::geom::Caster;
 use crate::model::{Kind, Object, World};
 use crate::signals;
+use crate::signs;
 
 pub struct Finding {
     /// Higher is worse.
@@ -41,7 +42,7 @@ pub fn area(
     let props: Vec<&Arc<Object>> = world
         .objects
         .values()
-        .filter(|o| o.shape.is_some() && near(o) && world.sphere(o).1 < 20.0)
+        .filter(|o| world.model_of(o).is_some() && near(o) && world.sphere(o).1 < 20.0)
         .collect();
     let waters: Vec<&Arc<Object>> = world
         .objects
@@ -56,13 +57,13 @@ pub fn area(
     let mut copies: HashMap<&str, Vec<f32>> = HashMap::new();
     for (o, f) in &judged {
         copies
-            .entry(o.shape.as_deref().unwrap_or(""))
+            .entry(name_of(world, o))
             .or_default()
             .push(f.depth);
     }
     let mut placed: HashMap<&str, usize> = HashMap::new();
     for o in &props {
-        *placed.entry(o.shape.as_deref().unwrap_or("")).or_default() += 1;
+        *placed.entry(name_of(world, o)).or_default() += 1;
     }
     // A model made to stand in the soil (trees, hedges) does so everywhere: one line for all, and the exceptions apart.
     let mut habits: HashMap<&str, f32> = HashMap::new();
@@ -85,29 +86,29 @@ pub fn area(
         });
     }
     out.extend(judged.into_iter().filter_map(|(o, f)| {
-        let usual = habits.get(o.shape.as_deref().unwrap_or(""));
+        let usual = habits.get(name_of(world, o));
         (fresh(o) && usual.is_none_or(|u| (f.depth - u).abs() > 0.3)).then_some(f)
     }));
 
-    let mut places: HashMap<(&str, i64, i64, i64), &Object> = HashMap::new();
+    let mut places: HashMap<(&str, [i64; 4]), &Object> = HashMap::new();
     for o in &props {
         let cell = |v: f64| (v * 20.0).round() as i64;
-        let key = (
-            o.shape.as_deref().unwrap_or(""),
-            cell(o.pos[0]),
-            cell(o.pos[1]),
-            cell(o.pos[2]),
-        );
+        // Two signs that are alike can hang back to back.
+        let facing = if o.kind == Kind::Sign { (o.yaw().rem_euclid(360.0) / 45.0).round() as i64 % 8 } else { 0 };
+        let key = (name_of(world, o), [cell(o.pos[0]), cell(o.pos[1]), cell(o.pos[2]), facing]);
         if let Some(twin) = places.insert(key, o)
             && (fresh(o) || fresh(twin))
         {
             out.push(Finding {
                 weight: 5.0,
                 depth: 0.0,
-                text: format!(
-                    "{} and {} are the same model in the same place ({})",
-                    twin.id, o.id, key.0
-                ),
+                text: match signs::of(o) {
+                    Some(asked) => format!("{} and {} are the same sign in the same place ({})", twin.id, o.id, signs::title(&asked)),
+                    None => format!(
+                        "{} and {} are the same model in the same place ({})",
+                        twin.id, o.id, key.0
+                    ),
+                },
                 object: o.id,
             });
         }
@@ -139,7 +140,7 @@ pub fn area(
         });
     }
     out.extend(references(world, dir));
-    let signals = signals::faults(world).into_iter().filter(|f| world.objects.get(&f.0).is_some_and(|o| near(o) && fresh(o)));
+    let signals = signals::faults(world).into_iter().chain(signs::faults(world)).filter(|f| world.objects.get(&f.0).is_some_and(|o| near(o) && fresh(o)));
     out.extend(signals.map(|(object, text)| Finding {
         weight: 3.0,
         depth: 0.0,
@@ -150,8 +151,18 @@ pub fn area(
     out
 }
 
+/// Of the model. That of a sign has one too, though it is not in the map.
+fn name_of<'a>(world: &'a World, o: &Object) -> &'a str {
+    world.model_of(o).map_or("", |s| &s.name)
+}
+
+/// For a line about it.
+fn called(o: &Object) -> String {
+    signs::of(o).map_or_else(|| o.shape.as_deref().unwrap_or("").to_owned(), |a| signs::title(&a))
+}
+
 fn afloat(world: &World, waters: &[&Arc<Object>], o: &Object) -> bool {
-    let Some(shape) = world.shape_of(o) else {
+    let Some(shape) = world.model_of(o) else {
         return false;
     };
     let xf = o.transform();
@@ -168,7 +179,7 @@ fn afloat(world: &World, waters: &[&Arc<Object>], o: &Object) -> bool {
 }
 
 fn standing(world: &World, ground: &Caster, o: &Object) -> Option<Finding> {
-    let shape = world.shape_of(o)?;
+    let shape = world.model_of(o)?;
     let xf = o.transform();
     let c = shape.center();
     let foot = xf.transform_point3(Vec3::new(c.x, c.y, shape.min.z));
@@ -185,7 +196,7 @@ fn standing(world: &World, ground: &Caster, o: &Object) -> Option<Finding> {
         .into_iter()
         .filter_map(gap)
         .collect();
-    let name = o.shape.as_deref().unwrap_or("");
+    let name = called(o);
     let at = format!("at ({:.1}, {:.1}, {:.2})", foot.x, foot.y, foot.z);
     if let Some(g) = gaps
         .iter()
@@ -214,7 +225,9 @@ fn standing(world: &World, ground: &Caster, o: &Object) -> Option<Finding> {
                 .is_some()
         }) || ground
             .cast(middle, Vec3::Z, (top.z - middle.z) + 0.4, not_me)
-            .is_some();
+            .is_some()
+            // A sign hangs on what is behind its back, also on a thin post.
+            || o.kind == Kind::Sign && ground.cast(middle, xf.transform_vector3(-Vec3::Y), 0.6, not_me).is_some();
         return (!held).then(|| Finding {
             weight: 2.0 + g.min(10.0),
             depth: 0.0,

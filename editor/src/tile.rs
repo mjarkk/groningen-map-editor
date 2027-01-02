@@ -353,7 +353,7 @@ impl Known {
 /// The tile of an object that was never given one.
 pub fn place_of(o: &Object) -> Place {
     o.tile.unwrap_or_else(|| match o.kind {
-        Kind::Model | Kind::SpotLight | Kind::PointLight | Kind::Water | Kind::Signal => Place::At(Tile::at([o.pos[0], o.pos[1]])),
+        Kind::Model | Kind::SpotLight | Kind::PointLight | Kind::Water | Kind::Signal | Kind::Sign => Place::At(Tile::at([o.pos[0], o.pos[1]])),
         Kind::Road => {
             let first = o.nodes.first().map_or([o.pos[0], o.pos[1]], |n| [n[0], n[1]]);
             Place::At(Tile::at(first))
@@ -605,7 +605,8 @@ pub fn write(
     // Roads and the like name one in their fields.
     let named = objects
         .iter()
-        .filter(|o| o.shape.is_none())
+        // On a sign it is a text.
+        .filter(|o| o.shape.is_none() && o.kind != Kind::Sign)
         .flat_map(|o| o.extra.split('"'));
     materials.extend(named.filter(|n| w.materials.contains_key(*n)));
     let materials = materials
@@ -613,7 +614,7 @@ pub fn write(
         .filter_map(|m| w.materials.get_key_value(*m));
     let materials: BTreeMap<&Arc<str>, &Arc<Material>> = materials.collect();
     let texts = materials.values().map(|m| m.json.as_str());
-    let texts = texts.chain(objects.iter().map(|o| o.extra.as_str()));
+    let texts = texts.chain(objects.iter().filter(|o| o.kind != Kind::Sign).map(|o| o.extra.as_str()));
     let stems: BTreeSet<&str> = texts.flat_map(|t| files_in(t)).collect();
     let mut files: Vec<&String> = stems
         .iter()
@@ -661,7 +662,7 @@ pub fn write(
 pub fn read(blobs: &Blobs, sha: &Sha, place: Place) -> Result<Manifest> {
     let bytes = blobs.unpacked(sha, LARGEST_LIST)?;
     let m = match shared::tile::format_of(&bytes).as_deref() {
-        Some(old::FORMAT | old::SECOND) => old::any(&bytes, place).map(|(m, _)| m),
+        Some(old::FORMAT | old::SECOND | old::THIRD) => old::any(&bytes, place).map(|(m, _)| m),
         _ => Manifest::read(&bytes, place),
     };
     m.map_err(|e| anyhow!("tile {place}: {e}"))
@@ -1282,6 +1283,42 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_goes_without_what_it_looks_like() {
+        use crate::signs::tests::{learn, state};
+        let (from, to) = (Folder::new("sign-from"), Folder::new("sign-to"));
+        let with = |designs: Vec<shared::api::SignState>| {
+            let mut w = world(&from);
+            learn(&mut w, designs);
+            let fields = json!({"design": "street-name", "values": {"street": "wood", "way": 90}, "height": 2.5});
+            let sign = Object { kind: Kind::Sign, shape: None, extra: fields.to_string(), ..object("", 2.0, A) };
+            let id = w.new_id();
+            w.commit("a", "", Draft { objects: vec![(id, Some(sign))], ..Default::default() });
+            w
+        };
+        let w = with(vec![state("street-name", 1, "#1a3c8c")]);
+        let tiles = store_all(&w, &from);
+        for other in [vec![], vec![state("street-name", 2, "#0a7c3c"), state("other", 1, "#ffffff")]] {
+            assert_eq!(store_all(&with(other), &from), tiles, "the same map gives the same files, whatever designs are known");
+        }
+        let list = read(&from.blobs(), &tiles.iter().find(|t| t.0 == A).unwrap().1, A).unwrap();
+        assert!(list.shapes.keys().eq([&Arc::<str>::from("house.dae"), &"tree.dae".into()]));
+        assert!(!list.materials.contains_key("wood"), "the text of a sign is no name of a material");
+
+        let mut new = World::default();
+        learn(&mut new, vec![state("street-name", 1, "#1a3c8c")]);
+        load(&mut new, &to, &tiles, &from.blobs());
+        assert_eq!(bare(&new), bare(&w));
+        let sign = new.objects.values().find(|o| o.kind == Kind::Sign).unwrap();
+        assert!(new.shape_of(sign).is_none() && new.model_of(sign).is_some_and(|s| s.triangles() > 0), "it shows at once");
+        assert_eq!(store_all(&new, &to), tiles);
+        // The tile comes again: nothing of it is new.
+        let rev = new.history.len();
+        load(&mut new, &to, &tiles, &from.blobs());
+        let last = &new.history[rev];
+        assert!(last.objects.is_empty() && last.shapes.is_empty());
+    }
+
+    #[test]
     fn a_light_goes_with_the_tile_it_stands_in() {
         use crate::lights;
         let (from, to) = (Folder::new("light-from"), Folder::new("light-to"));
@@ -1494,6 +1531,6 @@ mod tests {
         assert!(try_it(&|l| l["objects"][0]["kind"] = "model".into()).is_err(), "no field of the other format");
         assert!(try_it(&|l| l["plans"] = json!({})).is_err());
         assert!(try_it(&|l| l["tile"] = B.to_string().into()).is_err());
-        assert!(try_it(&|l| l["format"] = "groningen-tile-4".into()).is_err());
+        assert!(try_it(&|l| l["format"] = "groningen-tile-5".into()).is_err());
     }
 }

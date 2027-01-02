@@ -242,10 +242,10 @@ impl Caster {
         radius: f32,
         keep: impl Fn(&Object) -> bool,
     ) -> Self {
-        let shown = world.around(x, y, radius).into_iter().filter(|o| o.shape.is_some() && keep(o));
+        let shown = world.around(x, y, radius).into_iter().filter(|o| world.model_of(o).is_some() && keep(o));
         let items: Vec<_> = shown
             .filter_map(|o| {
-                let shape = world.shape_of(o)?;
+                let shape = world.model_of(o)?;
                 let (c, r) = world.sphere(o);
                 Some((o.clone(), shape.clone(), o.transform().inverse(), c, r))
             })
@@ -274,7 +274,7 @@ impl Caster {
             .along(from, dir, far)
             .into_iter()
             .filter_map(|o| {
-                let shape = world.shape_of(o)?;
+                let shape = world.model_of(o)?;
                 let inverse = o.transform().inverse();
                 let (lf, ld) = (inverse.transform_point3(from), inverse.transform_vector3(dir));
                 let start = enters(shape.min, shape.max, lf, ld.recip(), far)?;

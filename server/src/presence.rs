@@ -75,6 +75,7 @@ fn answer(app: &App, tx: &Transaction, now: u64) -> Result<Json<Presence>, Fault
     Ok(Json(Presence {
         changed: db::changed(tx)?,
         feedback: db::feedback_changed(tx)?,
+        signs: db::signs_changed(tx)?,
         now,
         until,
         people: app.present.list(now),

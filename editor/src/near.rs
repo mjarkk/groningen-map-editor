@@ -18,6 +18,8 @@ pub struct Near(Mutex<Index>);
 struct Index {
     /// The change, and how many objects and shapes there were: worlds that are being read or made have no changes yet.
     of: Option<(u64, usize, usize)>,
+    /// As `Signs::looks`.
+    signs: u64,
     cells: Cells,
     objects: Vec<(u64, Spot)>,
     free: Vec<u32>,
@@ -27,16 +29,20 @@ struct Index {
 impl Index {
     fn follow(&mut self, w: &World) {
         let now = (w.rev, w.objects.len(), w.shapes.len());
-        if self.of == Some(now) {
+        let signs = self.signs != w.signs.looks();
+        if self.of == Some(now) && !signs {
             return;
         }
-        let changes = self.of.and_then(|of| w.since(of.0)).filter(|c| !c.is_empty());
+        let changes = self.of.and_then(|of| w.since(of.0)).filter(|c| !c.is_empty() || signs);
         let all = || changes.into_iter().flatten();
         let shapes: HashSet<&Arc<str>> = all().flat_map(|c| &c.shapes).map(|s| &s.0).collect();
         let mut ids: HashSet<u64> = all().flat_map(|c| &c.objects).map(|o| o.0).collect();
         if !shapes.is_empty() {
             let theirs = w.objects.values().filter(|o| o.shape.as_ref().is_some_and(|s| shapes.contains(s)));
             ids.extend(theirs.map(|o| o.id));
+        }
+        if signs {
+            ids.extend(w.signs.ids());
         }
         for id in ids {
             self.remove(id);
@@ -49,7 +55,7 @@ impl Index {
             w.objects.values().for_each(|o| self.add(w, o));
         }
         self.cells.tighten();
-        self.of = Some(now);
+        (self.of, self.signs) = (Some(now), w.signs.looks());
     }
 
     fn add(&mut self, w: &World, o: &Object) {

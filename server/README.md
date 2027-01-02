@@ -1,6 +1,6 @@
 # The server
 
-Knows the people, the claims and the versions of all tiles, and gives out addresses for the files in the bucket. [docs/server.md](../docs/server.md) has the rules and the API,
+Knows the people, the claims, the versions of all tiles and the designs of signs, and gives out addresses for the files in the bucket. [docs/server.md](../docs/server.md) has the rules and the API,
 [docs/deploy.md](../docs/deploy.md) how to run it for real. Its page is in `web/` and becomes part of the program.
 
 ## Trying it out
@@ -53,6 +53,7 @@ Without R2 the files are in `DATA_DIR/blobs`. Copy that folder after the databas
 
 - Claims end one hour after the last work of their owner.
 - A file that was announced but not published is deleted after 7 days. Files of versions are never deleted.
+- Designs of signs that come with a newer server are added when it starts. One that is there already is never touched.
 - Tiles in a format of before are converted when the server starts, see "Conversion" in [docs/server.md](../docs/server.md).
 
 ## Moving the files

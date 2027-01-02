@@ -97,6 +97,10 @@ pub struct Online {
     pub(crate) server: Mutex<Option<Arc<Server>>>,
     /// See `feedback.rs`.
     pub(crate) notes: Mutex<Notes>,
+    /// Which state of the designs of signs is here, as the presence numbers it. See `signs.rs`.
+    pub(crate) signs: Mutex<Option<u64>>,
+    /// Held while the designs that are here change.
+    pub(crate) learning: Mutex<()>,
     overview: Mutex<Arc<Overview>>,
     download: Mutex<Option<Download>>,
     /// One that nobody asked for. It can go on beside the other.
@@ -233,6 +237,7 @@ impl Online {
         *self.checkout.lock() = None;
         *self.overview.lock() = Arc::default();
         self.forget_feedback();
+        self.forget_signs();
         self.tell();
     }
 
@@ -391,7 +396,10 @@ impl Session {
         *self.online.heard.lock() = Some(Heard { at: Instant::now(), people: answer.people, until });
         self.end_claims(mine)?;
         self.follow_feedback(answer.feedback)?;
+        // The tiles do not wait for signs that cannot be had.
+        let signs = self.follow_designs(answer.signs);
         if known == Some(answer.changed) {
+            signs?;
             self.online.trouble(None);
             return Ok(known);
         }
@@ -401,6 +409,7 @@ impl Session {
         let world = self.world()?;
         checkout.look(&world)?;
         self.online.show(checkout, &world.read(), None, None);
+        signs?;
         Ok(Some(answer.changed))
     }
 

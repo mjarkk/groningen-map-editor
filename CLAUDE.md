@@ -25,12 +25,17 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
     Also `take_ground` of the MCP tool `tiles`: what is still in `base` of a tile, taken out by who has it claimed
   - `lights.rs` where light comes from and where it goes: `spot_light` and `point_light` objects, that `overlay::lights` draws. Only a sign: the renderer lights nothing with them
   - `signals.rs` the `signal` objects beside traffic lights: where one stops and on which road, and what does not fit between the two (`check`); `overlay::roads` draws them
+  - `signs.rs`, `signs/` the `sign` objects: the list of designs here, kept beside the map, and the model that the program makes for each sign. The models are in `World::signs` and in no
+    tile: `World::shape_of` is the model of the map that an object has, `World::model_of` gives that of a sign too, for all that shows or measures
   - `feedback.rs` what people think of places: it is on the server and in no tile, shows only from close by, and has filters for the MCP tool `feedback`. `ui/feedback.rs` reads
     and leaves it in the window
   - `library.rs` where the program keeps the map, the files of the tiles and the token
   - `cells.rs` things in squares of the map, so that looking for them takes no longer when the map grows; the renderer has one of its own, and
     `near.rs` the one of a world: use `World::around` and `World::along`, never all objects, for what is near a place
   - `system.rs`, `system/` all that differs between Linux, macOS and Windows, except installing (`desktop.rs`) and the video memory (`render/card.rs`)
+- Signs: a sign in a tile names a design and has its own values. `shared/src/signs/` says what a design is, draws it (`draw`) and has the designs that a server begins with
+  (`starters/`); docs/signs.md describes them. `server/src/signs.rs` stores all versions, in its database. They are designed with the MCP tool `signs`
+  of the editor, which gives agents docs/signs.md.
 - `docs/rules.md` what belongs in the map. It is built into the program: the MCP tool `rules` gives it to agents, so a changed rule reaches them with the next release.
 - `server/checklist.md` common pitfalls to check before publishing a tile. The server gives it at `/checklist.md`, and the MCP tool `checklist` gives agents the link, so a change
   reaches them with the next update of the server, without a release.
@@ -47,6 +52,12 @@ A model of Groningen that several people edit, tile by tile. See README.md, and 
 - Tiles have a short name for people (`MM61`) beside their id. Show it with `Place::short` or `Place::full` and read what was typed with `Place::typed`; files, the API and `parse`
   have ids only.
 - Every tile has its own ground; `base` has none. Models in `art/automatic_ground/` are the program's own: people cannot place them, and a tile that has one is refused.
+- What a sign looks like is never stored with it: no model, no pictures, nothing in `shape`. Models and materials in `art/automatic_signs/` are the program's own, and a tile that has one is
+  refused. A changed design is no change of a tile and no work of the person here.
+- A design from the server is used only after `Design::read`. One that this program does not understand must not hide the others.
+- Signs are designed through the MCP tool `signs` only, and drawn on the computer of that person by `draw` in `shared/`, which gives the same on every computer. No designer and no signs
+  on the web page, and no drawing on the server.
+- No design is ever deleted, only retired: signs ask for it by name.
 - Labels are made and changed through the MCP tool `labels` only: the window just shows them.
 - Claiming happens through the MCP tool `tiles` only: no button for it in the window or on the page. At most 16 tiles, one hour without work; the server decides both.
 - Only positions of agents go to the server, never pictures. The window draws what they see itself: small, and one at a time.

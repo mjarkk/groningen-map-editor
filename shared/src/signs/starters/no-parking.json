@@ -1,0 +1,13 @@
+{
+  "title": "No parking (E1)",
+  "group": "Parking",
+  "size": [600, 600],
+  "depth": 20,
+  "sheet": {"shape": "ellipse"},
+  "color": "#bb1e10",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [78, 78, 444, 444], "color": "#005b8c", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
+    {"area": [0, 0, 600, 600], "color": "#bb1e10", "draw": {"kind": "path", "view": [600, 600], "d": "M88 126L126 88L512 474L474 512Z"}}
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Closed to all vehicles (C1)",
+  "group": "Closed roads",
+  "size": [600, 600],
+  "depth": 20,
+  "sheet": {"shape": "ellipse"},
+  "color": "#bb1e10",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [78, 78, 444, 444], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}}
+  ]
+}

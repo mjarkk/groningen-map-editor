@@ -1,0 +1,19 @@
+{
+  "title": "Street name on a post",
+  "about": "The same name on both sides. Becomes wider for a longer name.",
+  "group": "Street names",
+  "size": [500, 150],
+  "grow": 1500,
+  "depth": 24,
+  "sheet": {"shape": "rect", "radius": 8},
+  "color": "#005b8c",
+  "back": "same",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "inputs": [
+    {"name": "street", "title": "Street", "takes": {"kind": "text", "default": "Herestraat"}}
+  ],
+  "layers": [
+    {"area": [6, 6, 488, 138], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 6}, "line": 5}},
+    {"area": [32, 20, 436, 110], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{street}", "height": 60, "font": "bold"}}
+  ]
+}

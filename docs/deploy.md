@@ -1,7 +1,7 @@
 # Running the server
 
 The server runs in Docker, as <https://groningen-map.unknownclouds.com>, and is built on the computer that runs it. The files of the map are in a private R2 bucket. The
-database with people, claims and versions is in the volume `data`, at `/data`.
+database with people, claims, versions, feedback and the designs of signs is in the volume `data`, at `/data`.
 
 You need git, Docker with Compose 2, about 4 GB of free disk space, and 1 GB of free memory for building. Running takes far less.
 
@@ -74,7 +74,8 @@ To replace `OWNER_TOKEN`, change it in `.env` and start again: the old one stops
 
 ## Backup
 
-The database is the only record of which file belongs to which version: without it the bucket is a heap of nameless files. Copy it every day, to another computer. In
+The database is the only record of which file belongs to which version: without it the bucket is a heap of nameless files. Feedback and the designs of
+signs are only there. Copy it every day, to another computer. In
 `server/`, while it runs:
 
 ```sh
@@ -92,4 +93,4 @@ docker run --rm -i --user 65532 -v groningen-map_data:/data docker.io/library/bu
 docker compose start server
 ```
 
-What was published after that backup is then unknown to the server.
+What was published after that backup is then unknown to the server, and so are designs of signs that were saved after it.

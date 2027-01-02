@@ -1,0 +1,12 @@
+{
+  "title": "No entry (C2)",
+  "group": "Closed roads",
+  "size": [600, 600],
+  "depth": 20,
+  "sheet": {"shape": "ellipse"},
+  "color": "#bb1e10",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [35, 242, 530, 116], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 4}}}
+  ]
+}

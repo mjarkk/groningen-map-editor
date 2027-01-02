@@ -1,0 +1,23 @@
+{
+  "title": "Direction for cars",
+  "about": "Ends in a point on the side that it points to. Both sides point to the same place.",
+  "group": "Directions",
+  "size": [1000, 200],
+  "grow": 1400,
+  "depth": 24,
+  "sheet": {"shape": "pointer", "tip": 100, "radius": 12},
+  "color": "#005b8c",
+  "back": "same",
+  "mirrored_by": "to",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "inputs": [
+    {"name": "place", "title": "Place", "takes": {"kind": "text", "default": "Centrum"}},
+    {"name": "distance", "title": "Distance, may be empty", "takes": {"kind": "text", "default": ""}},
+    {"name": "to", "title": "Points to the", "takes": {"kind": "side", "default": "right"}}
+  ],
+  "layers": [
+    {"area": [10, 10, 980, 180], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "pointer", "tip": 94.0, "radius": 6}, "line": 10}},
+    {"area": [45, 0, 685, 200], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{place}", "height": 80, "align": "left"}},
+    {"area": [780, 0, 120, 200], "hold": "right", "color": "#ffffff", "draw": {"kind": "text", "text": "{distance}", "height": 80, "align": "right"}}
+  ]
+}

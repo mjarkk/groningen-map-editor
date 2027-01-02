@@ -25,6 +25,7 @@ use crate::model::{
     COLLISION_DETAIL, Draft, Kind, Material, Object, Shape, Vertex, World, bounds, key_of, pack_normal,
 };
 use crate::signals::OWN_FIELDS;
+use crate::signs;
 use crate::simplify::{detail_at, seen_until, simplify, thickness};
 use crate::store::Scratch;
 use crate::tile::place_of;
@@ -307,6 +308,13 @@ pub fn read(path: &Path) -> Result<Scene> {
     Ok(scene)
 }
 
+impl Scene {
+    /// The designs that its signs name.
+    pub fn designs(&self) -> impl Iterator<Item = &str> {
+        self.file.objects.iter().filter_map(|o| o.fields.get("design")?.as_str())
+    }
+}
+
 impl File {
     /// Of the names of before into those of now.
     fn translate(&mut self) -> Result<()> {
@@ -519,6 +527,14 @@ impl Scene {
                 wrong.add(format!(
                     "material {m} is not in the project and not in the file"
                 ));
+            }
+        }
+        for (i, o) in f.objects.iter().enumerate().filter(|(_, o)| o.kind == Some(Kind::Sign)) {
+            if o.shape.is_some() || o.scale.is_some() {
+                wrong.add(format!("object {i}: a sign takes no `shape` or `scale`, its design says how it looks"));
+            }
+            if let Err(e) = signs::check(world.signs.designs(), &o.fields, false) {
+                wrong.add(format!("object {i}: {e:#}"));
             }
         }
         let used: BTreeSet<&str> = f
@@ -1493,7 +1509,8 @@ fn objects(
     for (i, p) in f.objects.iter().enumerate() {
         let group = p.group.as_deref().unwrap_or("props");
         // As earlier builds called it, so that this one finds what they made.
-        let what = p.shape.as_deref().or(p.kind.map(old::class_of)).unwrap_or("");
+        let class = p.kind.map(|k| if k == Kind::Sign { k.as_str() } else { old::class_of(k) });
+        let what = p.shape.as_deref().or(class).unwrap_or("");
         let mut fields = match &p.shape {
             Some(s) => usual.get(s).cloned().unwrap_or_else(|| {
                 let mut m = model();
@@ -1730,6 +1747,31 @@ mod tests {
         assert_eq!(top.collect::<Vec<_>>(), [2, COLLISION_DETAIL]);
         w.undo(done.rev, "a").unwrap();
         assert!(w.objects.is_empty() && w.shapes.is_empty() && w.materials.len() == 1);
+    }
+
+    #[test]
+    fn signs_come_in_with_a_design_that_is_known() {
+        use crate::signs::tests::{learn, state};
+        let t = Temp::new("build-signs");
+        let mut w = world();
+        learn(&mut w, vec![state("street-name", 1, "#1a3c8c")]);
+        let mut all = file(vec![]);
+        let sign = |fields: Value| json!([{"kind": "sign", "pos": [5, 5, 1], "yaw": 180, "fields": fields}]);
+        for (wrong, why) in [
+            (json!({"design": "street"}), "no design"),
+            (json!({"design": "street-name", "values": {"name": "A"}}), "It takes street"),
+            (json!({}), "needs a `design`"),
+        ] {
+            all["objects"] = sign(wrong);
+            let e = t.build(&mut w, &all, false).err().unwrap();
+            assert!(format!("{e:#}").contains(why), "{e:#}");
+        }
+        all["objects"] = sign(json!({"design": "street-name", "values": {"street": "Herestraat"}}));
+        t.build(&mut w, &all, false).unwrap();
+        let made = w.objects.values().find(|o| o.kind == Kind::Sign).unwrap();
+        assert!(w.model_of(made).is_some() && made.facing().distance(-Vec3::Y) < 1e-5);
+        let again = t.build(&mut w, &all, false).unwrap();
+        assert_eq!((again.changed, again.deleted), (0, 0));
     }
 
     #[test]

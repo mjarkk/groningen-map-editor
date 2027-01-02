@@ -1,0 +1,13 @@
+{
+  "title": "Roundabout (D1)",
+  "group": "Which way to drive",
+  "size": [600, 600],
+  "depth": 20,
+  "sheet": {"shape": "ellipse"},
+  "color": "#005b8c",
+  "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
+  "layers": [
+    {"area": [9, 9, 582, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}, "line": 9}},
+    {"area": [75, 75, 450, 450], "color": "#ffffff", "draw": {"kind": "path", "view": [300, 300], "d": "M263.3 170A115 115 0 0 0 238.1 76.1L254.2 62.6L163.9 51L199 108.9L215.1 95.4A85 85 0 0 1 233.7 164.8ZM110.7 41.9A115 115 0 0 0 41.9 110.7L22.2 103.5L57.3 187.5L89.9 128.1L70.1 120.9A85 85 0 0 1 120.9 70.1ZM76.1 238.1A115 115 0 0 0 170 263.3L173.6 283.9L228.8 211.6L161.1 213L164.8 233.7A85 85 0 0 1 95.4 215.1Z"}}
+  ]
+}

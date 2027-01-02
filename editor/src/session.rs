@@ -18,6 +18,7 @@ use crate::limits;
 use crate::model::{Draft, World};
 use crate::online::Online;
 use crate::render::{Camera, Mode, Picture, Renderer, Role, Shown, View};
+use crate::signs;
 use crate::store::{Project, Settings, Snapshot, hold};
 
 /// An agent that did nothing for this long is no longer shown as present.
@@ -471,6 +472,9 @@ impl Session {
         let from_before = project.before.as_ref().map(|left| (left.unknown.clone(), project.kept_as()));
         project.keep_before().context("the map must be converted for this version, and no copy of it as it is now could be made first")?;
         self.online.attach(&dir, &mut world, &self.library)?;
+        let designs = signs::kept(&self.library.signs());
+        let ready = world.models_with(&designs);
+        world.learn(Arc::new(designs), ready);
         let mut slot = self.project.lock();
         *slot = Some(project);
         *self.shown.write() = Some((Arc::new(RwLock::new(world)), dir.clone()));
@@ -568,6 +572,7 @@ impl Session {
             let start = Instant::now();
             self.look_outside()?;
             let scene = assemble::read(file)?;
+            self.look_for_designs(scene.designs())?;
             scene.missing(&world.read().frozen())?;
             let clearing = assemble::Clearing::read(clear)?;
             let made = scene.shapes(&dir, &say)?;

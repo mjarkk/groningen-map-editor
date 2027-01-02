@@ -104,7 +104,7 @@ fn from_an_old_server(e: anyhow::Error) -> anyhow::Error {
 }
 
 impl Session {
-    fn server(&self) -> Result<Arc<Server>> {
+    pub(crate) fn server(&self) -> Result<Arc<Server>> {
         self.online.server.lock().clone().context("this map is not connected to the server")
     }
 
