@@ -4,9 +4,9 @@
   "size": [600, 600],
   "depth": 20,
   "sheet": {"shape": "ellipse"},
-  "color": "#bb1e10",
+  "color": "#c1121c",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "layers": [
-    {"area": [78, 78, 444, 444], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}}
+    {"area": [78, 78, 444, 444], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}}
   ]
 }

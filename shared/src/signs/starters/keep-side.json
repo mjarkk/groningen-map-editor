@@ -4,14 +4,14 @@
   "size": [600, 600],
   "depth": 20,
   "sheet": {"shape": "ellipse"},
-  "color": "#005b8c",
-  "mirrored_by": "to",
+  "color": "#0e518d",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "to", "title": "Pass on the", "takes": {"kind": "side", "default": "right"}}
   ],
   "layers": [
-    {"area": [9, 9, 582, 582], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}, "line": 9}},
-    {"area": [70, 70, 460, 460], "color": "#ffffff", "draw": {"kind": "arrow", "turn": 135, "shaft": 0.24}}
+    {"area": [9, 9, 582, 582], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}, "line": 13.5}},
+    {"area": [0, 0, 600, 600], "when": {"input": "to", "is": ["right"]}, "color": "#f7fbf5", "draw": {"kind": "path", "view": [300, 300], "d": "M60.66 92.17L119.77 151.28L73.65 179.97C61.05 185.42 58.59 197.24 72.47 200.88L211.45 225.75C223.92 227.92 228.29 223.58 226.12 211.08L201.22 72.1C197.57 58.26 185.79 60.72 180.29 73.32L151.61 119.4L92.51 60.29L60.66 92.17"}},
+    {"area": [0, 0, 600, 600], "when": {"input": "to", "is": ["left"]}, "color": "#f7fbf5", "draw": {"kind": "path", "view": [300, 300], "d": "M60.66 92.17L119.77 151.28L73.65 179.97C61.05 185.42 58.59 197.24 72.47 200.88L211.45 225.75C223.92 227.92 228.29 223.58 226.12 211.08L201.22 72.1C197.57 58.26 185.79 60.72 180.29 73.32L151.61 119.4L92.51 60.29L60.66 92.17", "turn": 90}}
   ]
 }

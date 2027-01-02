@@ -4,13 +4,13 @@
   "size": [600, 600],
   "depth": 20,
   "sheet": {"shape": "ellipse"},
-  "color": "#bb1e10",
+  "color": "#c1121c",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "speed", "title": "Speed in km/h", "takes": {"kind": "choice", "default": "50", "options": ["5", "10", "15", "20", "30", "40", "50", "60", "70", "80", "90", "100", "110", "120", "130"]}}
   ],
   "layers": [
-    {"area": [78, 78, 444, 444], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
-    {"area": [115, 150, 370, 300], "color": "#1a1a1a", "draw": {"kind": "text", "text": "{speed}", "height": 205, "font": "bold"}}
+    {"area": [78, 78, 444, 444], "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "ellipse"}}},
+    {"area": [108, 150, 384, 300], "color": "#2a2d2f", "draw": {"kind": "text", "text": "{speed}", "height": 212, "font": "bold"}}
   ]
 }

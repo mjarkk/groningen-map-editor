@@ -81,7 +81,7 @@ fn ellipse([rx, ry]: [f64; 2], off: f64) -> Contour {
 }
 
 /// What is left of a convex contour when all its sides move `by` inward: nothing when that is too much.
-fn inset(contour: &Contour, by: f64) -> Contour {
+pub fn inset(contour: &Contour, by: f64) -> Contour {
     let mut left = contour.clone();
     for (i, &p) in contour.iter().enumerate() {
         let side = sub(contour[(i + 1) % contour.len()], p);

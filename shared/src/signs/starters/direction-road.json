@@ -6,7 +6,7 @@
   "grow": 1400,
   "depth": 24,
   "sheet": {"shape": "pointer", "tip": 100, "radius": 12},
-  "color": "#005b8c",
+  "color": "#0e518d",
   "back": "same",
   "mirrored_by": "to",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
@@ -16,8 +16,8 @@
     {"name": "to", "title": "Points to the", "takes": {"kind": "side", "default": "right"}}
   ],
   "layers": [
-    {"area": [10, 10, 980, 180], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "pointer", "tip": 94.0, "radius": 6}, "line": 10}},
-    {"area": [45, 0, 685, 200], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{place}", "height": 80, "align": "left"}},
-    {"area": [780, 0, 120, 200], "hold": "right", "color": "#ffffff", "draw": {"kind": "text", "text": "{distance}", "height": 80, "align": "right"}}
+    {"area": [10, 10, 980, 180], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "pointer", "tip": 94.0, "radius": 6}, "line": 10}},
+    {"area": [45, 0, 685, 200], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "text", "text": "{place}", "height": 80, "align": "left"}},
+    {"area": [780, 0, 120, 200], "hold": "right", "color": "#f7fbf5", "draw": {"kind": "text", "text": "{distance}", "height": 80, "align": "right"}}
   ]
 }

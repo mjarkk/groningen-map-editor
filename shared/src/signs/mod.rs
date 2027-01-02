@@ -12,6 +12,8 @@ mod outline;
 mod path;
 pub mod starters;
 
+pub use outline::inset;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};

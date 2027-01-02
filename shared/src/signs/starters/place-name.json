@@ -5,14 +5,14 @@
   "size": [940, 340],
   "grow": 2000,
   "depth": 20,
-  "sheet": {"shape": "rect", "radius": 20},
-  "color": "#005b8c",
+  "sheet": {"shape": "rect", "radius": 44},
+  "color": "#0e518d",
   "posts": {"count": 2, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "place", "title": "Place", "takes": {"kind": "text", "default": "Groningen"}}
   ],
   "layers": [
-    {"area": [12, 12, 916, 316], "hold": "both", "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 14}, "line": 10}},
-    {"area": [60, 60, 820, 220], "hold": "both", "color": "#ffffff", "draw": {"kind": "text", "text": "{place}", "height": 140}}
+    {"area": [14, 14, 912, 312], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "shape", "shape": {"shape": "rect", "radius": 40}, "line": 17}},
+    {"area": [66, 60, 808, 220], "hold": "both", "color": "#f7fbf5", "draw": {"kind": "text", "text": "{place}", "height": 140}}
   ]
 }

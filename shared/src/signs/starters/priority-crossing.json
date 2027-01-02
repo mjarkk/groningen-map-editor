@@ -4,16 +4,16 @@
   "group": "Priority",
   "size": [700, 606],
   "depth": 20,
-  "sheet": {"shape": "triangle", "radius": 40},
-  "color": "#bb1e10",
+  "sheet": {"shape": "triangle", "radius": 28},
+  "color": "#c1121c",
   "posts": {"count": 1, "height": 2200, "width": 60, "color": "#8f8f8c"},
   "inputs": [
     {"name": "sides", "title": "Roads from", "takes": {"kind": "choice", "default": "both", "options": ["both", "left", "right"]}}
   ],
   "layers": [
-    {"area": [128, 148, 444, 384], "color": "#ffffff", "draw": {"kind": "shape", "shape": {"shape": "triangle", "radius": 8}}},
-    {"area": [50, 0, 600, 606], "color": "#1a1a1a", "draw": {"kind": "path", "view": [600, 606], "d": "M275 480L275 290L300 250L325 290L325 480L300 462Z"}},
-    {"area": [50, 0, 600, 606], "when": {"input": "sides", "is": ["both", "left"]}, "color": "#1a1a1a", "draw": {"kind": "path", "view": [600, 606], "d": "M185 352L277 352L277 378L185 378Z"}},
-    {"area": [50, 0, 600, 606], "when": {"input": "sides", "is": ["both", "right"]}, "color": "#1a1a1a", "draw": {"kind": "path", "view": [600, 606], "d": "M323 352L415 352L415 378L323 378Z"}}
+    {"area": [0, 0, 700, 606], "color": "#f7fbf5", "draw": {"kind": "path", "view": [350, 300], "d": "M175.48 73.7L283.21 259.58L66.3 259.58L175.48 73.7"}},
+    {"area": [0, 0, 700, 606], "when": {"input": "sides", "is": ["both"]}, "color": "#2a2d2f", "draw": {"kind": "path", "view": [350, 300], "d": "M175.13 233.32L193.05 251.04L193.05 184.94L226.72 184.94L226.72 169.75L193.05 169.75L193.05 133.11L175.13 102.21L157.21 133.11L157.21 169.75L123.53 169.75L123.53 184.94L157.21 184.94L157.21 251.04L175.13 233.32"}},
+    {"area": [0, 0, 700, 606], "when": {"input": "sides", "is": ["left"]}, "color": "#2a2d2f", "draw": {"kind": "path", "view": [350, 300], "d": "M175.13 233.33L193.04 251.03L193.04 133.12L175.13 102.21L157.21 133.12L157.21 169.71L123.55 169.71L123.55 184.93L157.21 184.93L157.21 251.03L175.13 233.33"}},
+    {"area": [0, 0, 700, 606], "when": {"input": "sides", "is": ["right"]}, "color": "#2a2d2f", "draw": {"kind": "path", "view": [350, 300], "d": "M170.3 233.35L188.24 251.04L188.24 184.94L221.88 184.94L221.88 169.73L188.24 169.73L188.24 133.14L170.3 102.24L152.4 133.14L152.4 251.04L170.3 233.35"}}
   ]
 }
